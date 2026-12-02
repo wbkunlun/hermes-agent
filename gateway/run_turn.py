@@ -32,7 +32,9 @@ from gateway.warning_notifications import diagnostic_metadata, diagnostic_turn_m
 from gateway.session import (
     SessionSource, _session_key_namespace,
 )
-from gateway.session_context import scoped_turn_actor
+# v0.23.5 merge: scoped_turn_actor import dropped — upstream replaced the drained-follow-up
+# usage with _follow_up_turn_scope (gateway/run_busy.py:261); TranscriptReadError not reintroduced
+# (zero uses on both sides; fork ruff-minimal import set, DPMS 565578).
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
 from gateway.turn_context import TurnContext
 from hermes_constants import get_hermes_home_override
@@ -1918,7 +1920,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         try:
             await self._refresh_agent_cache_message_count(session_key, session_id)
             # The follow-up is its own sender's turn: approvals it raises name that sender, not the opener.
-            with scoped_turn_actor(pending_event, self._session_state(session_key).turn) if pending_event is not None else nullcontext():
+            with self._follow_up_turn_scope(session_key, source, pending_event, pending):
                 followup_result = await self._run_agent(
                     message=next_message, context_prompt=turn_ctx.context_prompt, history=updated_history,
                     source=next_source, session_id=session_id, session_key=next_session_key,
