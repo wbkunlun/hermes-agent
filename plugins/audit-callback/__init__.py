@@ -399,7 +399,8 @@ def _classify_terminal(command: str) -> tuple[str, str, list]:
     matched_rules is a list of rule keys for the CommandPayload.
     """
     try:
-        from tools.approval import detect_dangerous_command, detect_hardline_command
+        # fork resync 2026-12-03: import the real module, not the root tools.approval shim
+        from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
     except Exception:
         return ("info", "", [])
     try:

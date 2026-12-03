@@ -4,7 +4,7 @@ takes the gateway down on a stray pgrep match in an unattended session.
 """
 import pytest
 
-from tools import approval
+from approval import gate as approval
 
 
 def _spec():

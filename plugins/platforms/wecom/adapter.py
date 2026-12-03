@@ -2372,7 +2372,10 @@ def register(ctx) -> None:
     from . import gateway_env  # env -> GatewayConfig bridge (gateway.config_env)
     ctx.register_platform(
         target_ref_syntax_fn=parse_nonempty,
-        standalone_send=StandaloneSendPolicy(text_direct=True),
+        # fork: media_via_adapter=True — upstream dropped wecom from _CHUNKED_ROUTES when it
+        # extracted the plugin, so without this flag WeCom MEDIA attachments degrade to
+        # "MEDIA attachments were omitted" on the standalone send path.
+        standalone_send=StandaloneSendPolicy(text_direct=True, media_via_adapter=True),
         name="wecom", label="WeCom (Enterprise WeChat)", adapter_factory=WeComAdapter, check_fn=check_wecom_requirements,
         dashboard_label="WeCom (group bot)",
         dashboard_description="Send-only WeCom group bot via webhook.",

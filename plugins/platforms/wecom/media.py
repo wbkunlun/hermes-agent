@@ -14,8 +14,43 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
-from agent.i18n import t
+from agent.i18n import get_language, t
 from gateway.platforms.base import SendResult, cache_document_from_bytes_async, cache_image_from_bytes_async
+
+# fork resync 2026-12-03: upstream deleted the platform.wecom.* rows from locales/*.yaml when it
+# moved WeCom to labs — this fork keeps the plugin in-tree, so the media verdicts carry their own
+# bilingual fallback. t() still wins (a user locale pack/overlay may override); the tables below
+# are the fork-HEAD bundled English texts and the original Chinese shipped before i18n.
+_MEDIA_I18N_EN = {
+    "platform.wecom.media.kind_image": "Image",
+    "platform.wecom.media.kind_video": "Video",
+    "platform.wecom.media.kind_voice": "Voice message",
+    "platform.wecom.media.file_too_large": "File size {size_mb}MB exceeds WeCom's 20MB limit and cannot be sent. Try compressing the file or reducing its size.",
+    "platform.wecom.media.voice_format_downgraded": "Voice format {content_type} is not supported (WeCom only accepts AMR); sent as a file instead.",
+    "platform.wecom.media.size_downgraded": "{label} size {size_mb}MB exceeds the {cap} limit; sent as a file instead.",
+}
+_MEDIA_I18N_ZH = {
+    "platform.wecom.media.kind_image": "图片",
+    "platform.wecom.media.kind_video": "视频",
+    "platform.wecom.media.kind_voice": "语音",
+    "platform.wecom.media.file_too_large": "文件大小 {size_mb}MB 超过了企业微信允许的最大限制 20MB，无法发送。请尝试压缩文件或减小文件大小。",
+    "platform.wecom.media.voice_format_downgraded": "语音格式 {content_type} 不支持，企微仅支持 AMR 格式，已转为文件格式发送",
+    "platform.wecom.media.size_downgraded": "{label}大小 {size_mb}MB 超过 {cap} 限制，已转为文件格式发送",
+}
+
+
+def _t(key: str, **kwargs) -> str:
+    """``t()`` with the fork's in-plugin fallback when the bundled catalog misses the key."""
+    text = t(key, **kwargs)
+    if text != key:
+        return text
+    table = _MEDIA_I18N_ZH if (get_language() or "").startswith("zh") else _MEDIA_I18N_EN
+    value = table.get(key, key)
+    try:
+        return value.format(**kwargs) if kwargs else value
+    except (KeyError, IndexError, ValueError):
+        return value
+
 
 logger = logging.getLogger("plugins.platforms.wecom.adapter")
 
@@ -232,7 +267,7 @@ class WeComMediaMixin:
 
     async def _download_remote_bytes(self, url: str, max_bytes: int) -> tuple[bytes, dict[str, str]]:
         from gateway.platforms.base import ssrf_redirect_guard
-        from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
+        from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
         from plugins.platforms.wecom import adapter as _adapter_mod
         # fork: per-deployment SSRF opt-out — in Tencent Cloud VPCs the WeCom media hosts
         # (*.cos.<region>.myqcloud.com) resolve to the 169.254.0.0/16 link-local range for
@@ -295,13 +330,13 @@ class WeComMediaMixin:
         normalized_type = str(detected_type or "file").lower()
         normalized_content_type = str(content_type or "").strip().lower()
         if file_size > ABSOLUTE_MAX_BYTES:
-            return _size_verdict(normalized_type, reject=t("platform.wecom.media.file_too_large", size_mb=f"{file_size_mb:.2f}"))
+            return _size_verdict(normalized_type, reject=_t("platform.wecom.media.file_too_large", size_mb=f"{file_size_mb:.2f}"))
         if normalized_type == "voice" and normalized_content_type and normalized_content_type not in VOICE_SUPPORTED_MIMES:
-            return _size_verdict("file", downgrade=t("platform.wecom.media.voice_format_downgraded", content_type=normalized_content_type))
+            return _size_verdict("file", downgrade=_t("platform.wecom.media.voice_format_downgraded", content_type=normalized_content_type))
         max_bytes, label_key, cap = _TYPE_LIMITS.get(normalized_type, (None, "", ""))
         if max_bytes is not None and file_size > max_bytes:
-            return _size_verdict("file", downgrade=t("platform.wecom.media.size_downgraded",
-                                                     label=t(label_key), size_mb=f"{file_size_mb:.2f}", cap=cap))
+            return _size_verdict("file", downgrade=_t("platform.wecom.media.size_downgraded",
+                                                      label=_t(label_key), size_mb=f"{file_size_mb:.2f}", cap=cap))
         return _size_verdict(normalized_type)
 
     @staticmethod
@@ -413,7 +448,11 @@ class WeComMediaMixin:
         if result.success or not self._looks_like_url(image_url):
             return result
         logger.warning("[%s] Falling back to text send for image URL %s: %s", self.name, image_url, result.error)
-        return await self.send(chat_id=chat_id, content=f"{caption}\n{image_url}" if caption else image_url, reply_to=reply_to)
+        # absorbed from labs wecom (hermes-agent#160210): the URL as text is not the image —
+        # turn-level delivered-media accounting must not count this as a delivered image.
+        sent = await self.send(chat_id=chat_id, content=f"{caption}\n{image_url}" if caption else image_url, reply_to=reply_to)
+        sent.link_fallback = True
+        return sent
 
     async def send_image_file(self, chat_id: str, image_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None, **kwargs) -> SendResult:
         return await self._send_media_source(chat_id=chat_id, media_source=image_path, caption=caption, reply_to=reply_to)

@@ -429,6 +429,9 @@ class _Gateway(GatewayTurnPersistenceMixin):
         self.adapter = adapter
         self.regular_body_sends = []
 
+    def _hold_bot_chain_after_failure(self, source, agent_result):
+        pass  # fork: mixin stub — the real one lives on GatewayAuthorizationMixin (v0.23.6 split)
+
     def _delivery_adapter_for(self, source):
         return self.adapter
 

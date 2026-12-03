@@ -275,9 +275,9 @@ def test_send_message_routes_buzz_uuid_without_home_fallback() -> None:
     channel_id = "31b543d5-80d4-4df5-8a5c-cefca1a58fdd"
 
     with patch("gateway.config.load_gateway_config", return_value=config), \
-         patch("tools.interrupt.is_interrupted", return_value=False), \
+         patch("tools.context.is_interrupted", return_value=False), \
          patch("gateway.channel_directory.resolve_channel_name", side_effect=AssertionError("raw UUID should not resolve via directory")), \
-         patch("model_tools._run_async", side_effect=_run_async_immediately), \
+         patch("gateway.outbound.send.run_async", side_effect=_run_async_immediately), \
          patch("gateway.outbound.send._send_to_platform", new=AsyncMock(return_value={"success": True})) as send_mock, \
          patch("gateway.mirror.mirror_to_session", return_value=True):
         result = json.loads(
@@ -375,7 +375,7 @@ def test_send_message_registered_and_narrow_to_wecom() -> None:
     """Fix #3: send_message is registered as an agent tool and added to the
     WeCom toolsets (narrow scope), but not to other platforms' toolsets."""
     from tools.registry import registry
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     assert registry.get_entry("send_message") is not None, "send_message must be registered"
     assert "send_message" in resolve_toolset("hermes-wecom")
@@ -391,9 +391,9 @@ def test_send_message_routes_whatsapp_group_jid_without_home_fallback() -> None:
     )
 
     with patch("gateway.config.load_gateway_config", return_value=config), \
-         patch("tools.interrupt.is_interrupted", return_value=False), \
+         patch("tools.context.is_interrupted", return_value=False), \
          patch("gateway.channel_directory.resolve_channel_name", side_effect=AssertionError("raw JID should not resolve via directory")), \
-         patch("model_tools._run_async", side_effect=_run_async_immediately), \
+         patch("gateway.outbound.send.run_async", side_effect=_run_async_immediately), \
          patch("gateway.outbound.send._send_to_platform", new=AsyncMock(return_value={"success": True})) as send_mock, \
          patch("gateway.mirror.mirror_to_session", return_value=True):
         result = json.loads(
@@ -438,12 +438,12 @@ def test_resolved_opaque_plugin_target_uses_directory_id() -> None:
     )
     try:
         with patch("gateway.config.load_gateway_config", return_value=config), \
-             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("tools.context.is_interrupted", return_value=False), \
              patch(
                  "gateway.channel_directory.resolve_channel_name",
                  return_value="opaque:directory-id",
              ), \
-             patch("model_tools._run_async", side_effect=_run_async_immediately), \
+             patch("gateway.outbound.send.run_async", side_effect=_run_async_immediately), \
              patch(
                  "gateway.outbound.send._send_to_platform",
                  new=AsyncMock(return_value={"success": True}),
@@ -496,7 +496,7 @@ def test_unresolved_plugin_target_requires_explicit_parser() -> None:
     )
     try:
         with patch("gateway.config.load_gateway_config", return_value=config), \
-             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("tools.context.is_interrupted", return_value=False), \
              patch(
                  "gateway.channel_directory.resolve_channel_name",
                  return_value=None,
@@ -505,7 +505,7 @@ def test_unresolved_plugin_target_requires_explicit_parser() -> None:
                  "hermes_cli.plugins.discover_plugins",
                  side_effect=lambda: platform_registry.register(entry),
              ) as discover_mock, \
-             patch("model_tools._run_async", side_effect=_run_async_immediately), \
+             patch("gateway.outbound.send.run_async", side_effect=_run_async_immediately), \
              patch(
                  "gateway.outbound.send._send_to_platform",
                  new=AsyncMock(return_value={"success": True}),
@@ -676,8 +676,8 @@ def test_bare_platform_home_fallback_preserves_thread_id() -> None:
     )
 
     with patch("gateway.config.load_gateway_config", return_value=config), \
-         patch("tools.interrupt.is_interrupted", return_value=False), \
-         patch("model_tools._run_async", side_effect=_run_async_immediately), \
+         patch("tools.context.is_interrupted", return_value=False), \
+         patch("gateway.outbound.send.run_async", side_effect=_run_async_immediately), \
          patch("gateway.outbound.send._send_to_platform", new=AsyncMock(return_value={"success": True})) as send_mock, \
          patch("gateway.mirror.mirror_to_session", return_value=True) as mirror_mock:
         result = json.loads(

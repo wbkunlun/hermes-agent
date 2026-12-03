@@ -10,9 +10,9 @@ command is blocked.
 
 import pytest
 
-from tools import approval as mod
-from tools import approval_context as _approval_ctx
-from tools.approval import check_all_command_guards
+from approval import gate as mod
+from approval import context as _approval_ctx
+from approval.gate import check_all_command_guards
 
 
 # ---------------------------------------------------------------------------

@@ -32,8 +32,10 @@ import re
 import shlex
 from typing import Optional
 
-from tools import approval_context
-from tools.approval_detection import (
+from approval import context as approval_context
+# fork resync 2026-12-03: tools.approval_detection was deleted upstream (no shim) —
+# the detectors live in approval.detection.patterns now.
+from approval.detection.patterns import (
     _command_detection_variants,
     _iter_top_level_shell_segments,
     _shell_segment_tokens,

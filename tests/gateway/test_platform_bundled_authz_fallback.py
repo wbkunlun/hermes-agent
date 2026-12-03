@@ -9,13 +9,13 @@ import dataclasses
 import pytest
 
 from gateway.config import Platform
-from gateway.platform_env import _BUNDLED_ENV_SIBLINGS, bundled_authz
+from gateway.platform_env import bundled_authz
 
 _FIELDS = ("allowed_users_env", "allow_all_env", "allow_bots_env", "own_policy_env")
 
 
 def _bundled_with_authz():
-    names = set(Platform._scan_bundled_plugin_platforms()[0]) | set(_BUNDLED_ENV_SIBLINGS)
+    names = set(Platform._scan_bundled_plugin_platforms()[0])
     return sorted(name for name in names if bundled_authz(name))
 
 
@@ -25,10 +25,7 @@ def test_registered_entries_carry_exactly_the_file_declaration():
 
     discover_plugins()
     names = _bundled_with_authz()
-    # fork 2026-10-10: the wecom_callback sibling platform was removed (no CALLBACK_AUTHZ
-    # declaration in wecom's gateway_env.py), so it never appears in names here.
-    assert {"telegram", "weixin", "qqbot"} <= set(names)
-    assert "wecom_callback" not in names
+    assert {"telegram"} <= set(names)
     for name in names:
         entry = platform_registry.get(name)
         declared = bundled_authz(name)
@@ -36,7 +33,7 @@ def test_registered_entries_carry_exactly_the_file_declaration():
         assert {f: getattr(entry, f) for f in declared} == declared, name
 
 
-@pytest.mark.parametrize("name", ["telegram", "weixin"])
+@pytest.mark.parametrize("name", ["telegram", "discord"])
 def test_override_without_fields_still_gates_on_bundled_names(name, monkeypatch):
     from gateway import pairing, run_startup
     from gateway.platform_registry import platform_registry

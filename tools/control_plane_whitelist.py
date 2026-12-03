@@ -187,7 +187,8 @@ class WhitelistClient:
         # Reuse the approval allowlist leaf's deobfuscation + segmenting so quoting tricks
         # and chained tails cannot ride in on an allowed first program.
         from tools.approval_allowlist import _REDIRECT_AMP_MASK, _REDIRECT_AMP_RE
-        from tools.approval_detection import (
+        # fork resync 2026-12-03: tools.approval_detection deleted upstream (no shim)
+        from approval.detection.patterns import (
             _command_detection_variants,
             _iter_top_level_shell_segments,
             _shell_segment_tokens,

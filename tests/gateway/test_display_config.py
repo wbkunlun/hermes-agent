@@ -170,7 +170,9 @@ class TestPlatformDefaults:
 
         # wecom sits in TIER_LOW too, but keeps "streaming": True (native
         # msgtype:stream transport) — see test_wecom_default_is_streaming_enabled.
-        for plat in ("signal", "bluebubbles", "weixin", "dingtalk", "whatsapp_cloud", "wecom"):
+        # fork resync 2026-12-03: weixin/dingtalk dropped — upstream moved them out of core and this
+        # fork carries no plugins for them, so their TIER_LOW rows are gone with the platforms.
+        for plat in ("signal", "bluebubbles", "whatsapp_cloud", "wecom"):
             assert resolve_display_setting({}, plat, "tool_progress") == "off", plat
 
     def test_whatsapp_cloud_locked_to_low_tier_until_edit_message_lands(self):
@@ -299,7 +301,7 @@ class TestInstallerSeededConfigThroughGatewayResolver:
         assert_keeps_platform_display_defaults(seeded)
         # ...and through the resolver the gateway turn actually calls (same arguments as gateway/run_turn.py).
         assert _resolve_gateway_display_bool(
-            seeded, "qqbot", "show_reasoning", default=False, platform=Platform.QQBOT,
+            seeded, "telegram", "show_reasoning", default=False, platform=Platform.TELEGRAM,
             require_platform_override_for={Platform.MATTERMOST},
         ) is False
 
@@ -311,7 +313,7 @@ class TestInstallerSeededConfigThroughGatewayResolver:
         (tmp_path / "config.yaml").write_text("display:\n  show_reasoning: true\n")
         cfg = _load_gateway_config(tmp_path / "config.yaml")
         assert _resolve_gateway_display_bool(
-            cfg, "qqbot", "show_reasoning", default=False, platform=Platform.QQBOT,
+            cfg, "telegram", "show_reasoning", default=False, platform=Platform.TELEGRAM,
             require_platform_override_for={Platform.MATTERMOST},
         ) is True
 
