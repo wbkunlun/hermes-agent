@@ -21,8 +21,10 @@ def _no_plugin_toolsets(monkeypatch):
     fails. Upstream CI has no bundled toolset plugins; project the empty list —
     the sanctioned gateway-session seam — instead of flipping the fork's
     wecom-toolset-default-on decision.)"""
-    from hermes_cli import tools_config
-    monkeypatch.setattr(tools_config, "_gateway_plugin_toolsets", lambda: ([], {}))
+    # fork resync 2026-12-03: the injection seam moved with the 19 resolver functions —
+    # tools/toolsets.py owns ``_gateway_plugin_toolsets`` now (hermes_cli.tools_config is a facade).
+    from tools import toolsets as _toolsets_mod
+    monkeypatch.setattr(_toolsets_mod, "_gateway_plugin_toolsets", lambda: ([], {}))
 
 
 @pytest.fixture
@@ -74,8 +76,9 @@ def test_a_project_file_written_mid_session_does_not_switch_toolsets(tmp_path):
 def test_plugin_mcp_servers_stay_in_the_posture(project, monkeypatch):
     # Rides the empty-projection fixture (fork: bundled wecom toolset), but the
     # portable-MCP name must still reach the posture — project it explicitly.
-    from hermes_cli import tools_config
-    monkeypatch.setattr(tools_config, "_gateway_plugin_toolsets", lambda: ([], {'plug'}))
+    # fork resync 2026-12-03: same seam move as the fixture above.
+    from tools import toolsets as _toolsets_mod
+    monkeypatch.setattr(_toolsets_mod, "_gateway_plugin_toolsets", lambda: ([], {'plug'}))
     assert {'coding', 'plug'} <= set(create({'source': 'gui', 'cwd': str(project)}, FOCUS).toolsets)
 
 
