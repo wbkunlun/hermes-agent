@@ -2,20 +2,38 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 import asyncio
 import dataclasses
+import inspect
 import json
 import os
+import queue
+import threading
+import time
 from agent.i18n import t
-from contextlib import suppress
+from agent.session_activity import format_iteration_progress
+from contextlib import nullcontext, suppress
+from contextvars import copy_context
 from gateway.config import Platform
+from gateway.media_repair import repair_explicit_computer_use_media_paths
+from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.event import MessageEvent
 from gateway.session import (
-    SessionSource, build_channel_continuity_note,
+    SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
 )
 from gateway.session_transcript import TranscriptReadError
+from gateway.turn_context import TurnContext
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
-from typing import Any, Optional
+from hermes_constants import get_hermes_home_override
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from utils import base_url_hostname
+
+if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
+    from gateway.run import GatewayRunner
+    from gateway.run_turn_runner import TurnRunner
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -704,9 +722,9 @@ class GatewayTurnPrepareMixin:
             if note:
                 turn_sidecar_notes.append(note)
 
+        # One-time prompt if no home channel is set (webhooks deliver to configured targets instead).
         # FORK(wbkunlun): sethome prompt disabled by request -- do not nudge users to
         # run /sethome. To restore upstream behavior, remove "True or" from the guard.
-        # One-time prompt if no home channel is set (webhooks deliver to configured targets instead).
         if True or not human_platform:  # noqa: SIM222 — intentional fork guard, keep the literal "True or"
             return
         # Under allow_admin_from gating a non-admin can't run /sethome; on a customer-facing bot
