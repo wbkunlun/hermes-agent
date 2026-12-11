@@ -7,6 +7,7 @@ keeps intercepting them at call time.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading

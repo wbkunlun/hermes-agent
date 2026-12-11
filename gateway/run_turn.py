@@ -38,7 +38,6 @@ from gateway.session import (
 # (zero uses on both sides; fork ruff-minimal import set, DPMS 565578).
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
 from gateway.turn_context import TurnContext
-from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from gateway.run_turn_runner import run_turn_stream_consumer
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
