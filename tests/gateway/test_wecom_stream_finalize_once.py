@@ -268,6 +268,9 @@ class _Gateway(GatewayTurnPersistenceMixin):
     def _hold_bot_chain_after_failure(self, source, agent_result):
         pass  # fork: mixin stub — the real one lives on GatewayAuthorizationMixin (v0.23.6 split)
 
+    def _voice_realtime_controller_for_event(self, event):
+        return None  # fork: mixin stub — upstream v1.0.3 consult hook; no realtime controllers here
+
     def _delivery_adapter_for(self, source):
         return self.adapter
 
