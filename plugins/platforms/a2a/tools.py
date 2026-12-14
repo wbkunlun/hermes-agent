@@ -33,14 +33,12 @@ _ORCHESTRATE_MAX_WORKERS = 6  # max parallel peers for fan-out
 
 _HOOK_TIMEOUT = 10  # seconds; no retry — a slow control plane must not widen the surface
 
-_NO_IDENTITY = ("Error: A2A call denied — this session has no verified user identity. "
-                "Outbound A2A requires a signed-in user (IM session or agent-auth /login).")
 _HOOK_UNREACHABLE = "Error: A2A call denied — the platform admission service is unreachable (fail-closed)."
 _HOOK_DENIED = "Error: A2A call denied by the platform ({reason})."
 _HOOK_REASONS = {
     "no_session_user": "this session has no verified user identity",
     "peer_not_listed": "the target is not a registered peer of this agent",
-    "user_not_allowed_on_peer": "your identity is not on the target agent's caller list",
+    "user_not_allowed_on_peer": "your identity (or this agent instance) is not on the target agent's caller list",
     "no_outbound_token": "no credential is available for your identity on the target agent",
 }
 
@@ -103,9 +101,10 @@ def _outbound_admission(agent_label: str, peer_url: str, tool: str) -> tuple[Opt
     user_id = ""
     if not um_user:
         user_id, _ = _session_identity()
-    if not um_user and not user_id:
-        _audit_denial(agent_label, "no_session_user", "unknown")
-        return None, _NO_IDENTITY
+    # 无自然人身份时不再本地拒绝：平台出站钩子以 sandbox JWT（CONTROL_PLANE_AUTH）
+    # 识别发起实例，按「实例服务身份」（agent 授权白名单）裁决——下游授权过本
+    # 实例即放行，否则平台返回 user_not_allowed_on_peer（fail-closed 语义不变，
+    # 裁决权收敛到平台一处）。
     body: dict[str, Any] = {"tool": tool}
     if agent_label.startswith(("http://", "https://")):
         body["url"] = agent_label
@@ -113,8 +112,11 @@ def _outbound_admission(agent_label: str, peer_url: str, tool: str) -> tuple[Opt
         body["peer"] = agent_label
     if um_user:  # UM (verified) covers the IM sender: never send both
         body["um_user"], body["um_name"] = um_user, um_name
-    else:
+    elif user_id:
         body["user_id"] = user_id
+    else:
+        # 无会话身份：显式声明以实例身份发起（服务端也可仅凭 JWT 识别）。
+        body["source"] = "sandbox"
     headers = {"Content-Type": "application/json"}
     auth = str(_get_scoped_secret("CONTROL_PLANE_AUTH", "") or "").strip()
     if auth:

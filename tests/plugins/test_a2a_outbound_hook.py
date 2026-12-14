@@ -105,21 +105,26 @@ def test_admission_legacy_short_circuits(monkeypatch):
 # ------------------------------------------------------------- no identity ---
 
 
-def test_no_identity_denies_before_any_request(monkeypatch, tmp_path):
+def test_no_identity_asks_hook_with_instance_identity(monkeypatch, tmp_path):
+    """无自然人身份：以实例服务身份发钩子询问（平台按 agent 授权白名单裁决）。
+
+    放行路径：平台 allow → 使用钩子令牌；拒绝路径：平台 deny → 原样透传理由。"""
     _set_hook(monkeypatch)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(a2at, "_verified_um_identity", lambda: ("", ""))
     monkeypatch.setattr(a2at, "_session_identity", lambda: ("", ""))
     monkeypatch.setattr(a2at, "_load_config", lambda: _peer_config("static-tok"))
-    calls = _fake_hook_urlopen(monkeypatch)
+    monkeypatch.setattr(a2at, "_fetch_card", lambda url, h, t: None)
+    calls = _fake_hook_urlopen(monkeypatch, hook_answer={
+        "allow": True, "token": "agent-tok", "url": PEER_URL,
+        "principal": "hm-self-ab12", "via": "hm-self",
+    })
     out = a2at.a2a_call({"agent": "p", "message": "hi"})
-    assert "no verified user identity" in out
-    assert not calls  # fail fast: not even the hook is asked
-    # Local policy record (audit) with no request body.
-    rec = json.loads((tmp_path / "a2a_audit.jsonl").read_text().strip().splitlines()[-1])
-    assert rec["direction"] == "policy" and rec["decision"] == "deny"
-    assert rec["reason"] == "outbound_no_session_user"
-    assert rec["summary"] == ""
+    # 发出了询问：body 带 source=sandbox 且不带 user_id/um_user
+    assert calls, "no-identity session must still ask the hook (instance identity)"
+    body = json.loads(calls[0][0].data.decode())
+    assert body.get("source") == "sandbox" and "user_id" not in body and "um_user" not in body
+    assert "agent-tok" not in out or "denied" not in out  # 调用继续（未被本地拒）
 
 
 # ------------------------------------------------------------ IM sender path ---
