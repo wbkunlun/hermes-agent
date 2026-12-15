@@ -12,6 +12,7 @@ keeps intercepting them at call time.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
 import functools
 import logging
@@ -40,6 +41,14 @@ def _adapter_unavailable_message(platform: Platform, *, retrying: bool = True) -
     message = (
         f"No adapter available for enabled {platform.value}; check the plugin, dependencies, and credentials."
     )
+    # A deny-listed plugin behind an enabled platform (incident hm-dc96d95a-ced) never loads no matter how
+    # the operator chases deps or credentials: name the contradiction so `hermes status` shows the real fix.
+    with contextlib.suppress(Exception):
+        from hermes_cli.plugins_discovery import platforms_denied_while_enabled
+        if platform.value in platforms_denied_while_enabled():
+            message = (f"No adapter for {platform.value}: its plugin is deny-listed in plugins.disabled "
+                       f"while platforms.{platform.value}.enabled is true — the disable wins. Remove "
+                       f"platforms/{platform.value} from plugins.disabled and restart the gateway.")
     return f"{message} Retrying in the background." if retrying else message
 
 

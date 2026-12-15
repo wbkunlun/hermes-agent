@@ -678,6 +678,22 @@ def _check_plugins_in_both_lists(should_fix: bool, f: Finding) -> None:
                                f"memory.provider set), or keep it off with `hermes plugins disable {name}`")
 
 
+@doctor_check("")  # best-effort: an unreadable config is the config check's finding
+def _check_enabled_platforms_denied(should_fix: bool, f: Finding) -> None:
+    """A platform the config enables but whose plugin plugins.disabled denies loads nowhere:
+    the deny wins, so the gateway has no adapter for it and only retries in the background."""
+    from hermes_cli.plugins_discovery import platforms_denied_while_enabled
+    denied = platforms_denied_while_enabled()
+    if not denied:
+        return
+    _section("Enabled Platforms Denied by plugins.disabled")
+    for name in denied:
+        check_warn(f"{name} is enabled but its plugin is deny-listed", "(the disable wins; no adapter will be created)")
+        f.manual_issues.append(f"Platform '{name}' has platforms.{name}.enabled=true but plugins.disabled "
+                               f"contains platforms/{name} — the disable wins. Run `hermes plugins enable "
+                               f"platforms/{name}`, or remove that entry from plugins.disabled")
+
+
 @doctor_check("")  # best-effort: profile enumeration must never break doctor
 def _check_profiles(should_fix: bool, f: Finding) -> None:
     from hermes_constants import PROFILE_ID_RE

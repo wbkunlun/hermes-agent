@@ -125,6 +125,25 @@ def _get_enabled_plugins() -> Optional[set]:
         return None
 
 
+def _platform_enabled_in_config(names) -> bool:
+    """True when any *names* form ('platforms/wecom', leaf 'wecom', ...) maps to a config
+    ``platforms.<leaf>.enabled`` that is literally true. Config read is best-effort: a config
+    problem must not turn the quiet DEBUG skip into a spurious WARNING."""
+    try:
+        from hermes_cli.config import cfg_get, load_config
+        platforms = cfg_get(load_config(), "platforms", default={})
+    except Exception:
+        logger.debug("platforms config unreadable; deny-contradiction probe skipped", exc_info=True)
+        return False
+    if not isinstance(platforms, dict):
+        return False
+    for name in names:
+        section = platforms.get(str(name).rsplit("/", 1)[-1])
+        if isinstance(section, dict) and section.get("enabled") is True:
+            return True
+    return False
+
+
 def plugin_tree_signature() -> tuple:
     """What decides which platform plugins the bound home loads: every user platform manifest
     (added, removed, replaced, edited) and the ``plugins.enabled`` / ``plugins.disabled`` lists.
@@ -263,6 +282,21 @@ def plugins_in_both_lists() -> list[str]:
             if gate_manifest(manifest, disabled, enabled, frozenset(winners)).error == IN_BOTH_LISTS]
 
 
+def platforms_denied_while_enabled() -> list[str]:
+    """Platform names whose config ``platforms.<name>.enabled`` is true while their plugin key is
+    deny-listed in ``plugins.disabled`` — the loader's gate skips them and no adapter can exist."""
+    winners = resolve_manifest_winners(collect_directory_manifests())
+    disabled = _get_disabled_plugins()
+    out = []
+    for key, manifest in winners.items():
+        if manifest.kind != "platform":
+            continue
+        names = keyed_identity(key, manifest.name, frozenset(winners))
+        if plugin_listed(names, disabled) and _platform_enabled_in_config(names):
+            out.append(str(key).rsplit("/", 1)[-1])
+    return sorted(set(out))
+
+
 def gate_manifest(
     manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),
 ) -> ManifestGate:
@@ -293,6 +327,15 @@ def gate_manifest(
                 logging.WARNING,
                 "Plugin '%s' is listed in both plugins.enabled and plugins.disabled; the disable "
                 "wins and it will not load — remove it from one of the two lists",
+            )
+        if manifest.kind == "platform" and _platform_enabled_in_config(names):
+            error = ("disabled via plugins.disabled while platforms.<name>.enabled is true — the deny wins "
+                     "and no adapter will exist; remove it from plugins.disabled or turn the platform off")
+            return _placeholder(
+                error, logging.WARNING,
+                "Platform '%s' is deny-listed in plugins.disabled but the platforms config enables it "
+                "(platforms.<name>.enabled is true) — the disable wins; remove it from plugins.disabled "
+                "or set the platform off",
             )
         return _placeholder("disabled via config", logging.DEBUG, "Skipping disabled plugin '%s'")
     # Exclusive plugins (memory providers) have their own activation path; record only.
