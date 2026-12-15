@@ -9,10 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import faulthandler
 import logging
 import os
-import signal
 import time
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
@@ -882,32 +880,12 @@ class GatewayStartupMixin:
                 self._track_task_in(_bg, task)
 
     def _open_faulthandler_log(self):
-        """Open (append) ``<log_dir>/gateway_faulthandler.log``, creating the directory."""
-        from gateway.run import get_hermes_home
-        log_dir = getattr(self.config, "log_dir", None) or os.path.join(str(get_hermes_home()), "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        return open(os.path.join(log_dir, "gateway_faulthandler.log"), "a", encoding="utf-8")  # windows-footgun: ok (append log writer, not a read)
+        from gateway.run_startup_liveness import open_faulthandler_log
+        return open_faulthandler_log(self)
 
     def _start_install_faulthandler(self) -> None:
-        """Enable faulthandler (stderr or a log file) plus the SIGUSR2 stack-dump hook."""
-        # sys.stderr may be None (Windows VBS / pythonw / detached service): fall back to a log file.
-        try:
-            # Enable faulthandler for stack dumps on freezes/crashes (#70344). Falls back to a log file when
-            # sys.stderr is None (Windows VBS / pythonw / detached service) — otherwise the gateway would
-            # die here and take every adapter offline. See #71671.
-            faulthandler.enable()
-        except (RuntimeError, ValueError, OSError):
-            with _log_suppressed(logging.DEBUG, "faulthandler.enable() unavailable", exc_info=True):
-                faulthandler.enable(file=self._open_faulthandler_log(), all_threads=True)
-        # SIGUSR2 stack dump to file for service managers that drop stderr; POSIX-only.
-        # chain=False: SIGUSR2's default disposition is "terminate", so chaining to it
-        # dumps the stacks and then kills the gateway the operator was trying to inspect.
-        _sigusr2 = getattr(signal, "SIGUSR2", None)
-        if _sigusr2 is not None and hasattr(faulthandler, "register"):
-            with _log_suppressed(logging.DEBUG, "Could not set up faulthandler file logging", exc_info=True):
-                faulthandler.register(
-                    _sigusr2, file=self._open_faulthandler_log(), all_threads=True, chain=False,
-                )
+        from gateway.run_startup_liveness import install_faulthandler
+        install_faulthandler(self)
 
     async def _start_log_startup_environment(self) -> None:
         """Bind the gateway loop, disarm the startup watchdog, and log the startup environment."""
@@ -923,6 +901,7 @@ class GatewayStartupMixin:
                 from hermes_startup_watchdog import disarm_startup_watchdog
                 disarm_startup_watchdog()
         logger.info("Session storage: %s", self.config.sessions_dir)
+        self._start_log_config_fingerprint()
         self._start_log_systemd_timing_alignment()
         self._start_log_retired_session_reset()
         self._log_agent_budget()
@@ -1008,6 +987,23 @@ class GatewayStartupMixin:
                     _alignment.get("cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT),
                     _alignment["expected_min"],
                 )
+
+    def _start_log_config_fingerprint(self) -> None:
+        """Log a one-line digest of the config.yaml this boot runs on, beside its home.
+
+        Comparing the digest against the ``pre-write`` backups bounds who rewrote config when.
+        The launch home is logged, pre-identity (boot log) — profile-scoped configs fingerprint
+        at their own adapter bring-up, not here. Never raises."""
+        from hermes_cli.config_backend import supports_file_tooling
+        from hermes_constants import get_hermes_home
+        from pm.filesystem import file_digest
+        # launch profile, pre-identity (boot log)
+        path = Path(get_hermes_home()) / "config.yaml"
+        digest = None
+        if supports_file_tooling():
+            with suppress(OSError):  # missing or unreadable file: say so instead of failing startup
+                digest = file_digest(path) if path.stat().st_size else None  # config-reader: ok — file backend, gated above
+        logger.info("Config fingerprint: %s (%s)", digest[:8] if digest else "unavailable", path)
 
     # Builtin platforms whose ``<P>_ALLOWED_USERS`` / ``<P>_ALLOW_ALL_USERS`` env vars count as an
     # allowlist / open-access opt-in; plugin platforms are appended at check time.

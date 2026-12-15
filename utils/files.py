@@ -714,14 +714,33 @@ def _serialize_roundtrip_yaml(path: Path, yaml_rt, config, *, extra_content: str
     return text
 
 
+def _backup_before_roundtrip_write(path: Path, new_text: str) -> None:
+    """Roll a ``pre-write`` backup of *path* before the round-trip writer replaces it.
+
+    Byte-identical text (an idempotent entrypoint pass, a no-change save) archives nothing; dedup
+    and the keep-5 rotation live in :func:`hermes_cli.config_backups.backup_config`, which never
+    raises."""
+    try:
+        if path.read_bytes() == new_text.encode("utf-8"):
+            return
+    except OSError:
+        pass  # missing/unreadable current content: backup_config skips or warns on its own
+    # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
+    from hermes_cli.config_backups import backup_config
+
+    backup_config(path, "pre-write")
+
+
 def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> None:
     """Dump *config* to *path*, but only once the text is proven to read back as *config*.
 
     The round-trip emitter's comment handling has written files that no longer parse (#148524)
     and files that parse as different values (two list items fused into one string). Either way
     the file is the user's only copy of their settings, so it is never replaced by text that does
-    not reload as exactly the data being saved."""
+    not reload as exactly the data being saved. A rewrite of existing content first rolls a
+    ``pre-write`` backup, so an in-place rewrite always leaves the previous bytes in the backups ring."""
     text = _serialize_roundtrip_yaml(path, yaml_rt, config, extra_content=extra_content)
+    _backup_before_roundtrip_write(path, text)
     _atomic_write(path, lambda f: f.write(text), prefix=f".{path.stem}_", mode=preserve_file_mode(path))
 
 
