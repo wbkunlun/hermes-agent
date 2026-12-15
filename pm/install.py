@@ -753,14 +753,58 @@ def _runtime_state_matches(fact: dict, stamp: str, *, project_root: Path | None 
     return (environment / "pyvenv.cfg").is_file()
 
 
+def bundled_member_keys(plugin_dirs) -> set[Path]:
+    """Installed identities whose trees are bundled (shipped) and install no packages.
+
+    A bundled metadata-only member's code ships in the application tree and builds nothing
+    (``select_workspace_members`` keeps it out of every generation), so it must not reach
+    ``members_stamp`` either: a bundled tree hashed into the stamp turns every image upgrade
+    that touches bundled plugin sources into a full venv rebuild on the next selection change
+    — a network download an offline pod cannot perform. Bundled members that DO declare
+    packages and user-installed trees stay out of this set: they keep counting (and rebuilding).
+    """
+    from pm.plugin_declarations import read_python_declaration
+    from pm.workspace import member_sources
+
+    bundled_root = (paths.repo_root() / "plugins").resolve()
+    keys: set[Path] = set()
+    for identity, entry in member_sources(plugin_dirs).items():
+        if (identity.resolve().is_relative_to(bundled_root)
+                and not read_python_declaration(entry).installs_packages):
+            keys.add(identity)
+    return keys
+
+
+def _stamp_member_inputs(inputs: dict) -> dict:
+    """*inputs* with bundled no-package members dropped from ``plugin_dirs``.
+
+    They build nothing (a generation never copies a member that installs no packages), so
+    pruning them from the build inputs is a no-op there — while the stamp they would have
+    contributed (their whole tree, see ``members_stamp``) is exactly the drift that forced
+    offline pods to download on a plain plugin enable. Idempotent; other inputs pass through.
+    """
+    plugin_dirs = inputs.get("plugin_dirs")
+    if not isinstance(plugin_dirs, (dict, list, tuple)) or not plugin_dirs:
+        return inputs
+    bundled = bundled_member_keys(plugin_dirs)
+    if not bundled:
+        return inputs
+    if isinstance(plugin_dirs, dict):
+        pruned = {identity: source for identity, source in plugin_dirs.items()
+                  if Path(identity).resolve() not in bundled}
+    else:
+        pruned = [path for path in plugin_dirs if Path(path).resolve() not in bundled]
+    return {**inputs, "plugin_dirs": pruned}
+
+
 def _member_inputs(plugins: PluginInput | None) -> dict:
     """The ``plugin_dirs`` argument of the venv package; empty means config discovery."""
     from pm.publication import candidate_members
 
     if isinstance(plugins, Candidates):
-        return {"plugin_dirs": candidate_members(plugins.dirs)}
+        return _stamp_member_inputs({"plugin_dirs": candidate_members(plugins.dirs)})
     if isinstance(plugins, Members):
-        return {"plugin_dirs": plugins.dirs}
+        return _stamp_member_inputs({"plugin_dirs": plugins.dirs})
     if plugins is None:
         return {}
     raise TypeError(f"{type(plugins).__name__} changes plugin state; only a sync may carry it")
@@ -919,6 +963,7 @@ def _target_selection(package, fact: dict, *, extras, inputs: dict, repair: bool
     # The first writable generation replaces, rather than layers on,
     # the payload. Retain its extras until a recorded selection owns them.
     enabled = sorted(set(_carried(package, fact.get("extras", shipped or []))) | set(extras or []))
+    inputs = _stamp_member_inputs(inputs)
     return enabled, package.expected_stamp(enabled, **inputs), inputs
 
 
@@ -1066,7 +1111,8 @@ def _sync_locked(extras, *, package, plugins, repair: bool, explicit: bool, ship
         fact = facts.get("venv") or _facts().get("venv") or {}
         sync_evicting(package, facts, fact, extras=extras, shipped=shipped, frozen=frozen, explicit=explicit)
     else:
-        inputs = {"plugin_dirs": change.members} if change is not None else _member_inputs(plugins)
+        inputs = _stamp_member_inputs({"plugin_dirs": change.members} if change is not None
+                                      else _member_inputs(plugins))
         facts = Facts(paths.runtime_facts_path(), strict=repair)
         fact = facts.get("venv") or _facts().get("venv") or {}
         enabled, stamp, inputs = _target_selection(package, fact, extras=extras, inputs=inputs,
@@ -1077,6 +1123,49 @@ def _sync_locked(extras, *, package, plugins, repair: bool, explicit: bool, ship
         receipt.record_feature_list(enabled)
         _commit_selection(package, facts, change, enabled=enabled, stamp=stamp, inputs=inputs,
                           current=current, repair=repair, explicit=explicit)
+
+
+# A venv build that died reaching the index: the offline guidance may follow it (advice only —
+# a wrong guess costs one extra stderr line, so the net stays wide).
+_NETWORK_FAILURE_MARKERS = ("download", "fetch", "network", "tunnel", "timed out", "connection",
+                            "refused", "unreachable", "temporary failure", "pythonhosted")
+
+
+def _advise_offline_selection_publication(plugins: PluginInput | None, extras: Optional[list[str]],
+                                          failure: BaseException) -> None:
+    """A selection-only change whose venv build died on the network still tells the operator the
+    honest way out: the failure re-raises (config and environment untouched, nothing published),
+    the receipt records the warning, and stderr names the hand-edit that applies the selection
+    without a rebuild. Never reports success — the recorded stamp stays unconverged until an
+    online `hermes pm install`."""
+    if not isinstance(plugins, Selection) or not isinstance(failure, InstallError) or failure.package != "venv":
+        return
+    cause = f"{failure.cause} {failure}".lower()
+    if not any(marker in cause for marker in _NETWORK_FAILURE_MARKERS):
+        return
+    recorded = None
+    try:
+        fact = Facts(paths.runtime_facts_path()).get("venv") or _facts().get("venv") or {}
+        recorded = fact.get("extras") if isinstance(fact, dict) else None
+    except (OSError, ValueError):
+        recorded = None
+    # Selection-only means no feature rides this sync: the requested extras are all recorded
+    # installed ones (a plugin enable requests none at all). Anything new needs the build.
+    if extras and (not isinstance(recorded, list) or not set(extras) <= set(recorded)):
+        return
+    import sys
+
+    from pm import receipt
+
+    message = (
+        f"venv rebuild failed while only the plugin selection changed ({failure.cause}). "
+        "Nothing was published. To apply this selection without a rebuild, edit config.yaml "
+        "directly — set plugins.enabled/plugins.disabled via "
+        "utils.files.atomic_roundtrip_yaml_update (comment-preserving, atomic) — and restart the "
+        "gateway; run `hermes pm install` once online to converge the recorded environment."
+    )
+    receipt.record_warning(message)
+    print(f"⚠ {message}", file=sys.stderr, flush=True)
 
 
 def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
@@ -1174,6 +1263,7 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
         outcome = "ok"
     except BaseException as exc:
         receipt.record_step("dependency-sync", False, f"{type(exc).__name__}: {exc}")
+        _advise_offline_selection_publication(plugins, extras, exc)
         raise
     finally:
         receipt.finalize(outcome, 0 if outcome == "ok" else 1, token=token)
