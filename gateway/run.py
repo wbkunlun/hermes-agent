@@ -3072,6 +3072,8 @@ _SESSION_DB_UNPINNED = object()
 # Only explicit suspension can replace a routed conversation.
 _AUTO_RESET_CONTEXT_NOTES = {
     "suspended": "[System note: The user's previous session was stopped and suspended. This is a fresh conversation with no prior context.]",
+    # FORK(idle_reset): gateway.idle_reset_minutes fired; the prior session stays searchable.
+    "idle": "[System note: The user's previous session was auto-reset after a long period of inactivity. This is a fresh conversation. If the user refers to earlier work, use the session_search tool to recall the prior session first.]",
 }
 
 

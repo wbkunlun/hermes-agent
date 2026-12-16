@@ -766,6 +766,12 @@ class GatewayConfig:
     streaming: StreamingConfig = field(default_factory=StreamingConfig)
     # Prune SessionEntry records older than this (a resumed chat gets a fresh session). 0 = off.
     session_store_max_age_days: int = 90
+    # FORK(idle_reset): idle conversation reset, minutes without user activity before the first
+    # inbound message starts a fresh session (end_reason="idle"; history stays archived for
+    # session_search). Upstream removed time-based rotation (1d5d059410, "time never does");
+    # the fork restores it behind this opt-in knob. 0 = off (default, upstream behavior).
+    # Production seeds gateway.idle_reset_minutes: 1440 via docker/fork-defaults.py.
+    idle_reset_minutes: int = 0
     profile_routes: list = field(default_factory=list)  # gateway/profile_routing.py
     # Runtime-only, never serialized: True only when ``load_gateway_config()`` built this config from
     # the profile home's config.yaml/.env. Explicit ``gateway --config <file>`` and programmatic configs
@@ -781,6 +787,7 @@ class GatewayConfig:
         "room_link_url", "systemd_watchdog_seconds", "loop_watchdog",
         "loop_watchdog_probe_interval_s", "loop_watchdog_probe_timeout_s",
         "loop_watchdog_max_strikes", "unauthorized_dm_behavior", "unauthorized_dm_decline_message",
+        "idle_reset_minutes",
     )
 
     def __post_init__(self) -> None:
@@ -822,6 +829,7 @@ class GatewayConfig:
             **{name: getattr(self, name) for name in self._SCALAR_DICT_FIELDS},
             "streaming": self.streaming.to_dict(),
             "session_store_max_age_days": self.session_store_max_age_days,
+            "idle_reset_minutes": self.idle_reset_minutes,
             "profile_routes": [
                 {k: v for k, v in asdict(r).items() if k != "user_id" or v is not None}
                 if is_dataclass(r) and not isinstance(r, type) else r
@@ -898,6 +906,12 @@ class GatewayConfig:
         except (TypeError, ValueError):
             session_store_max_age_days = 90
 
+        # FORK(idle_reset): negative/malformed falls back to off, never to a surprise reset.
+        try:
+            idle_reset_minutes = max(int(pick("idle_reset_minutes") or 0), 0)
+        except (TypeError, ValueError):
+            idle_reset_minutes = 0
+
         from gateway.profile_routing import parse_profile_routes
 
         return cls(
@@ -921,6 +935,7 @@ class GatewayConfig:
             unauthorized_dm_decline_message=str(data.get("unauthorized_dm_decline_message") or "").strip(),
             streaming=StreamingConfig.from_dict(data.get("streaming", {})),
             session_store_max_age_days=session_store_max_age_days,
+            idle_reset_minutes=idle_reset_minutes,
             profile_routes=parse_profile_routes(data.get("profile_routes") or []),
         )
 

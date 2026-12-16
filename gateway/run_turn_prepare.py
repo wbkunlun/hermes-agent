@@ -694,10 +694,18 @@ class GatewayTurnPrepareMixin:
 
         try:
             from gateway.bot_peer_notices import automatic_notices_allowed
-            should_notify = reset_reason == "suspended" and automatic_notices_allowed(source)
+            # FORK(idle_reset): an idle reset (gateway.idle_reset_minutes) also tells the chat —
+            # pure new session, but the user must know the prior context was parked.
+            should_notify = reset_reason in ("suspended", "idle") and automatic_notices_allowed(source)
             adapter = self._delivery_adapter_for(source) if should_notify else None
             if adapter:
-                notice = t("gateway.session.auto_reset_notice")
+                if reset_reason == "idle":  # FORK(idle_reset): fork-owned copy, locales untouched
+                    notice = (
+                        "◐ 会话因闲置较久已自动重置，上一轮对话已归档"
+                        "（需要时可让我用 session_search 找回）。"
+                    )
+                else:
+                    notice = t("gateway.session.auto_reset_notice")
                 with suppress(Exception):
                     session_info = await asyncio.to_thread(self._reset_notice_session_info, source)
                     if session_info:

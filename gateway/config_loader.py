@@ -108,6 +108,7 @@ _TOPLEVEL_BRIDGE: tuple = (
         "reset_triggers", "always_log_local", "write_sessions_json", "loop_watchdog",
         "loop_watchdog_probe_interval_s", "loop_watchdog_probe_timeout_s", "loop_watchdog_max_strikes",
         "filter_silence_narration", "session_store_max_age_days",
+        "idle_reset_minutes",  # FORK(idle_reset)
     ),
     ("unauthorized_dm_behavior", "unauthorized_dm_behavior", "presence", None, _dm_behavior_choice),
     *_presence("unauthorized_dm_decline_message"),

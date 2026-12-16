@@ -180,6 +180,29 @@ class SessionLifecycleMixin(SessionStoreHost):
         """Only explicit suspension replaces a routed conversation; time never does."""
         return "suspended" if entry.suspended else None
 
+    # FORK(idle_reset): upstream removed time-triggered rotation (1d5d059410, "time never does");
+    # the fork restores an opt-in idle reset behind gateway.idle_reset_minutes (see
+    # gateway/config.py). Kept as a SEPARATE method from _route_reset_reason on purpose: the
+    # delegate-takeover proof (session_persistence) and the completion-ownership verdict
+    # (run_notifications_ownership) consult _route_reset_reason and must NOT see a time-based
+    # verdict — only the routing path in session.py folds this in.
+    def _route_idle_reset_reason(self, entry: SessionEntry) -> Optional[str]:
+        """``"idle"`` when the lane's user-activity clock (``updated_at``) is older than
+        ``gateway.idle_reset_minutes``; the first inbound message then starts a fresh session
+        (history stays archived, ``session_search`` can recall it). Guards mirror
+        ``prune_old_entries``: never reset while a turn is mid-flight, a restart-resume is
+        pending, or background processes keep the lane pinned. ``0`` (default) = off."""
+        idle_mins = int(getattr(self.config, "idle_reset_minutes", 0) or 0)
+        if idle_mins <= 0:
+            return None
+        if entry.suspended or entry.resume_pending or entry.active_turn_token:
+            return None
+        if self._has_active_processes_safe(entry.session_key, context="idle_reset"):
+            return None
+        if entry.updated_at and entry.updated_at < _now() - timedelta(minutes=idle_mins):
+            return "idle"
+        return None
+
     def _update_entry(self, session_key: str, mutate) -> bool:
         """Apply ``mutate(entry)`` under ``_lock`` and full-save outside ``_lock``; False when the
         entry is missing or *mutate* returned False (nothing to persist)."""

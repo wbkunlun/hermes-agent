@@ -649,13 +649,25 @@ def build_channel_continuity_note(entry: SessionEntry, source: SessionSource) ->
     """One-line continuity hint for long-lived Slack/Discord channels/threads.
 
     After an auto-reset the agent could bind a new request to an unrelated recent session; this
-    points it at the prior session in *this* channel (via ``session_search``). ``None`` unless the
-    platform is Slack/Discord, the auto-reset had real activity, and prev_session_id is set.
+    points it at the prior session in *this* channel (via ``session_search``). ``None`` unless
+    the auto-reset had real activity and prev_session_id is set. FORK(idle_reset): the
+    Slack/Discord gate covers the historical auto-reset surfaces; an idle reset (fork's
+    ``gateway.idle_reset_minutes``) emits the note on EVERY platform, since its whole point is
+    that the prior conversation is one search away.
     """
-    if source.platform not in (Platform.SLACK, Platform.DISCORD):
-        return None
     prev = entry.prev_session_id
     if not entry.reset_had_activity or not prev:
+        return None
+    if entry.auto_reset_reason == "idle":  # FORK(idle_reset): all platforms
+        where = "chat" if source.chat_type == "dm" else "group"
+        return (
+            f"[System note: The previous session in this {where} (session_id: {prev}) was "
+            f"auto-reset after a long period of inactivity. This is a fresh conversation. If "
+            f"the user refers to earlier work, or the request depends on this {where}'s "
+            f"history, use the session_search tool to recall that prior session before "
+            f"acting — do not assume an unrelated recent session is the right context.]"
+        )
+    if source.platform not in (Platform.SLACK, Platform.DISCORD):
         return None
     where = "thread" if source.thread_id else "channel"
     return (
@@ -1020,7 +1032,9 @@ class SessionStore(
             unbound = ((ended or tip_moved) and self._local_receipt_target(observed) is None
                        and not self._api_bound(observed))
             stale = ended and unbound
-            reset_reason = self._route_reset_reason(observed)
+            # FORK(idle_reset): fold the opt-in idle verdict in HERE only — the delegate-takeover
+            # proof and completion-ownership paths keep consulting _route_reset_reason alone.
+            reset_reason = self._route_reset_reason(observed) or self._route_idle_reset_reason(observed)
             checks = _RouteChecks(
                 sid, tip, stale, reset_reason,
                 # The heal below moves the route onto the tip, so a worker row that compressed while the
