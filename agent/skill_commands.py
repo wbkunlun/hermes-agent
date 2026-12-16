@@ -192,7 +192,7 @@ def _load_skill_payload(skill_identifier: str, task_id: str | None = None) -> tu
     # invocation. Emit the same event here (tool-dispatched skill_view calls
     # emit it from model_tools instead; the two paths are disjoint).
     try:
-        from model_tools import _emit_post_tool_call_hook
+        from tools.calls import _emit_post_tool_call_hook
 
         _emit_post_tool_call_hook(
             function_name="skill_view",

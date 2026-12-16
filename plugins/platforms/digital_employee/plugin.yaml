@@ -49,6 +49,10 @@ optional_env:
     description: "企微发消息 API 的 keyId"
     prompt: "WeChat push keyId"
     password: true
+  - name: DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG
+    description: "延迟推送使用的企微通道标识，默认 BOT 即 bot 通道，可改 DELEGATED 为数字人通道，配置为空时推送 payload 不携带 channelFlag 字段"
+    prompt: "WeChat push channel flag"
+    password: false
   - name: DIGITAL_EMPLOYEE_TEXT_CHUNK_LIMIT
     description: "单条文本分片上限（默认：4000 字符）"
     prompt: "Text chunk limit"

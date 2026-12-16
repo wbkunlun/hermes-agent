@@ -8,7 +8,9 @@
 - ``POST {pushUrl}``，JSON body；Header 带 ``Authorization: <keyId>``（裸 keyId、
   无 Bearer 前缀——平台侧确认的口径）；
 - 群聊 body：``{"keyId", "sendContent", "groupName", "atUserList"}``；
-  私聊：``{"keyId", "sendContent", "sendToUser"}``；
+  私聊：``{"keyId", "sendContent", "sendToUser"}``；恒带 ``fullOutPut: "Y"``
+  （照平台已验证示例写死）；``channelFlag`` 仅在配置非空时携带
+  （``BOT``=bot 通道、``DELEGATED``=数字人通道，空串=平台缺省）；
 - 响应 ``{"code": "...", "message": "...", "result": "..."}``：**code=="0" 才算成功**
   （成功时 result 是平台消息 id）；非零 code 一律失败，error 带 code/message；
 - 重试：HTTP 5xx / token 过期（code=="5"）/ 网络异常 → 重试 1 次；
@@ -38,6 +40,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_TIMEOUT = 30.0
 # 接口文档：sendContent 终端限制 20000 字符长度。
 MAX_SEND_CONTENT = 20000
+# 平台已验证示例口径：推送 payload 恒带 fullOutPut=Y（用户拍板写死，不做可配）。
+FULL_OUTPUT = "Y"
 # 文档重试口径：5xx / token 过期(code="5") 可重试；首试 + 1 次重试。
 _RETRYABLE_CODES = {"5"}
 _MAX_ATTEMPTS = 2
@@ -71,7 +75,7 @@ def _split_content(content: str) -> list[str]:
     return [content[i : i + MAX_SEND_CONTENT] for i in range(0, len(content), MAX_SEND_CONTENT)]
 
 
-def _parse_response(resp: "httpx.Response") -> Optional[tuple[str, str, Any]]:
+def _parse_response(resp: httpx.Response) -> Optional[tuple[str, str, Any]]:
     """解析业务响应 ``{"code","message","result"}``；非 JSON / 缺 code 返回 None。"""
     try:
         payload = resp.json()
@@ -92,9 +96,12 @@ class WeChatPushClient:
         key_id: str,
         client: Optional[httpx.AsyncClient] = None,
         timeout: float = DEFAULT_TIMEOUT,
+        channel_flag: str = "",
     ) -> None:
         self._url = (url or "").strip()
         self._key_id = (key_id or "").strip()
+        # 非空才随 payload 携带 channelFlag；空串 = 不发该字段（通道由平台缺省）。
+        self._channel_flag = (channel_flag or "").strip()
         self._client = client
         self._timeout = timeout
 
@@ -102,8 +109,15 @@ class WeChatPushClient:
     def enabled(self) -> bool:
         return HTTPX_AVAILABLE and bool(self._url and self._key_id)
 
+    def _base_payload(self, content: str) -> dict:
+        """两条发送路径（``_payload`` / ``_send_all``）共用的 payload 底座。"""
+        payload = {"keyId": self._key_id, "sendContent": content, "fullOutPut": FULL_OUTPUT}
+        if self._channel_flag:
+            payload["channelFlag"] = self._channel_flag
+        return payload
+
     def _payload(self, content: str, **extra) -> dict:
-        payload = {"keyId": self._key_id, "sendContent": content}
+        payload = self._base_payload(content)
         payload.update(extra)
         return payload
 
@@ -152,7 +166,7 @@ class WeChatPushClient:
         chunks = _split_content(content)
         last = PushResult(ok=False, error="empty content")
         for index, chunk in enumerate(chunks):
-            payload = {"keyId": self._key_id, "sendContent": chunk}
+            payload = self._base_payload(chunk)
             payload.update(extra)
             last = await self._post_with_retry(payload)
             if not last.ok:

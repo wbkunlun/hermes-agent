@@ -3,6 +3,7 @@
 协议按官方接口文档（2026-11-25）：Header 带 ``Authorization: <keyId>``（裸值）；
 响应 ``{"code","message","result"}`` **code=="0" 才算成功**；5xx / token 过期(code="5")
 / 网络异常重试 1 次；``sendContent`` ≤ 20000 字符（超长切分按序发多条）。
+payload 恒带 ``fullOutPut: "Y"``；``channelFlag`` 可配（默认 BOT，空串不发该字段）。
 群聊按 ``groupName`` 寻址，私聊按 ``sendToUser`` 寻址。
 """
 
@@ -13,15 +14,24 @@ import json
 import httpx
 import pytest
 
+from plugins.platforms.digital_employee.config import YAML_ENV_SPEC, load_config
 from plugins.platforms.digital_employee.push import (
     MAX_SEND_CONTENT,
     WeChatPushClient,
 )
 
 
-def _client(handler, url: str = "http://push.example/api", key: str = "KID") -> WeChatPushClient:
+def _client(
+    handler,
+    url: str = "http://push.example/api",
+    key: str = "KID",
+    channel_flag: str = "",
+) -> WeChatPushClient:
     return WeChatPushClient(
-        url=url, key_id=key, client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        url=url,
+        key_id=key,
+        channel_flag=channel_flag,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
 
 
@@ -36,7 +46,8 @@ def test_disabled_without_url_or_key():
 
 
 @pytest.mark.asyncio
-async def test_group_message_matches_the_reference_payload():
+async def test_group_message_base_payload_without_channel_flag():
+    """未配 channel_flag：payload = 寻址字段 + 恒带 fullOutPut，无 channelFlag。"""
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -50,6 +61,7 @@ async def test_group_message_matches_the_reference_payload():
         "sendContent": "hello",
         "groupName": "运维群",
         "atUserList": ["a", "b"],
+        "fullOutPut": "Y",
     }
 
 
@@ -78,7 +90,116 @@ async def test_private_message_uses_send_to_user():
 
     result = await _client(handler).send_private(user_name="zhangsan(张三)", content="hi")
     assert result.ok is True
-    assert seen == {"keyId": "KID", "sendContent": "hi", "sendToUser": "zhangsan(张三)"}
+    assert seen == {
+        "keyId": "KID",
+        "sendContent": "hi",
+        "sendToUser": "zhangsan(张三)",
+        "fullOutPut": "Y",
+    }
+
+
+@pytest.mark.asyncio
+async def test_channel_flag_bot_group_payload_full_equality():
+    """channel_flag="BOT"：群聊 payload 全等 = 寻址字段 + fullOutPut=Y + channelFlag=BOT。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return _ok()
+
+    result = await _client(handler, channel_flag="BOT").send_group(
+        group_name="运维群", content="hello", at_users="a,b"
+    )
+    assert result.ok is True
+    assert seen == {
+        "keyId": "KID",
+        "sendContent": "hello",
+        "groupName": "运维群",
+        "atUserList": ["a", "b"],
+        "fullOutPut": "Y",
+        "channelFlag": "BOT",
+    }
+
+
+@pytest.mark.asyncio
+async def test_empty_channel_flag_omits_the_field_but_keeps_full_output():
+    """channel_flag=""（显式空串）：不发 channelFlag 字段，fullOutPut 仍在。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return _ok()
+
+    result = await _client(handler, channel_flag="").send_group(group_name="g", content="x")
+    assert result.ok is True
+    assert "channelFlag" not in seen
+    assert seen["fullOutPut"] == "Y"
+
+
+@pytest.mark.asyncio
+async def test_custom_channel_flag_is_passed_through_verbatim():
+    """channel_flag="DELEGATED"：原样透传（数字人通道），不做白名单改写。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return _ok()
+
+    result = await _client(handler, channel_flag="DELEGATED").send_group(group_name="g", content="x")
+    assert result.ok is True
+    assert seen["channelFlag"] == "DELEGATED"
+    assert seen["fullOutPut"] == "Y"
+
+
+@pytest.mark.asyncio
+async def test_private_payload_carries_full_output_and_channel_flag():
+    """私聊路径与群聊同一接口：两个字段同样生效。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return _ok()
+
+    result = await _client(handler, channel_flag="BOT").send_private(
+        user_name="zhangsan(张三)", content="hi"
+    )
+    assert result.ok is True
+    assert seen == {
+        "keyId": "KID",
+        "sendContent": "hi",
+        "sendToUser": "zhangsan(张三)",
+        "fullOutPut": "Y",
+        "channelFlag": "BOT",
+    }
+
+
+def test_load_config_defaults_push_channel_flag_to_bot(monkeypatch):
+    """未配置 → 默认 BOT 通道。"""
+    monkeypatch.delenv("DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG", raising=False)
+    assert load_config({}).push_channel_flag == "BOT"
+
+
+def test_load_config_explicit_blank_extra_means_no_channel_flag(monkeypatch):
+    """显式配置空串 = 不发 channelFlag 字段（blank 是清除语义，不是未设置）。"""
+    monkeypatch.delenv("DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG", raising=False)
+    assert load_config({"pushChannelFlag": ""}).push_channel_flag == ""
+
+
+def test_load_config_extra_value_is_normalized_and_passed_through(monkeypatch):
+    monkeypatch.delenv("DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG", raising=False)
+    assert load_config({"pushChannelFlag": "DELEGATED"}).push_channel_flag == "DELEGATED"
+    assert load_config({"pushChannelFlag": " BOT "}).push_channel_flag == "BOT"
+
+
+def test_load_config_env_overrides_extra(monkeypatch):
+    """env 优先于 extra（平台配置链不变式）。"""
+    monkeypatch.setenv("DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG", "DELEGATED")
+    assert load_config({"pushChannelFlag": "BOT"}).push_channel_flag == "DELEGATED"
+
+
+def test_yaml_env_spec_carries_underscored_push_channel_flag_row():
+    """桥接表必须用带下划线的文档 env 名（key.upper() 生成的是 PUSHCHANNELFLAG）。"""
+    assert ("pushChannelFlag", "DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG", "str") in YAML_ENV_SPEC
 
 
 @pytest.mark.asyncio

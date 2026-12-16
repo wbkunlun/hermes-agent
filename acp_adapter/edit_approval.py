@@ -299,8 +299,8 @@ def make_acp_edit_approval_requester(
         # and ACP clients (e.g. when an ACP run is driven by a wecom bot).
         if request_permission_fn is None:
             try:
-                from tools.approval_context import _is_gateway_approval_context
-                from tools.approval_prompt import request_elicitation_consent
+                from approval.context import _is_gateway_approval_context
+                from approval.prompt import request_elicitation_consent
             except Exception as exc:  # pragma: no cover -- import is environment-specific
                 logger.warning("ACP edit: approval surface unavailable: %s", exc)
                 return False

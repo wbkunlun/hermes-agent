@@ -401,7 +401,10 @@ class DigitalEmployeeAdapter(BasePlatformAdapter):
 
         inbound = self._inbounds.get(chat_id)
         client = WeChatPushClient(
-            url=self.settings.push_url, key_id=self.settings.push_key_id, client=self._client
+            url=self.settings.push_url,
+            key_id=self.settings.push_key_id,
+            client=self._client,
+            channel_flag=self.settings.push_channel_flag,
         )
         if inbound is not None and inbound.group_name:
             at_users = str(metadata.get("at_users") or "")

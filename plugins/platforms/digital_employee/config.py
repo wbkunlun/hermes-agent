@@ -24,6 +24,9 @@ DEFAULT_WEBHOOK_PATH = "/chat"
 DEFAULT_RESPONSE_TIMEOUT = 110.0
 DEFAULT_TIMEOUT_NOTICE = "正在处理，稍后把结果发给你。"
 DEFAULT_TEXT_CHUNK_LIMIT = 4000
+# 主动推送通道：平台接口 virtualSendMsgPlus 用 channelFlag 区分通道
+# （BOT=bot 通道、DELEGATED=数字人通道）；显式配置空串 = payload 不携带该字段。
+DEFAULT_PUSH_CHANNEL_FLAG = "BOT"
 DEFAULT_REQUIRE_MENTION = True
 
 
@@ -72,6 +75,7 @@ class DigitalEmployeeConfig:
     timeout_notice: str
     push_url: str
     push_key_id: str
+    push_channel_flag: str
     text_chunk_limit: int
     require_mention: bool
     allowed_users: str
@@ -106,6 +110,19 @@ def load_config(extra: Optional[dict] = None) -> DigitalEmployeeConfig:
         timeout_notice=str(read("timeoutNotice", DEFAULT_TIMEOUT_NOTICE) or DEFAULT_TIMEOUT_NOTICE),
         push_url=str(read("pushUrl", "") or "").strip(),
         push_key_id=str(read("pushKeyId", "") or "").strip(),
+        # pushChannelFlag 不走通用 read()：env 名带下划线（DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG），
+        # key.upper() 只能生成 PUSHCHANNELFLAG，对不上文档名；且 blank_is_unset=False——
+        # 显式配置空串是"不发 channelFlag"的清除语义（照 allowed_channels 先例），不是未设置。
+        push_channel_flag=str(
+            extra_or_secret(
+                extra,
+                "pushChannelFlag",
+                _env("PUSH_CHANNEL_FLAG"),
+                DEFAULT_PUSH_CHANNEL_FLAG,
+                blank_is_unset=False,
+            )
+            or ""
+        ).strip(),
         text_chunk_limit=_as_int(read("textChunkLimit", DEFAULT_TEXT_CHUNK_LIMIT), DEFAULT_TEXT_CHUNK_LIMIT),
         require_mention=_as_bool(read("requireMention", None), DEFAULT_REQUIRE_MENTION),
         allowed_users=str(read("allowedUsers", "") or "").strip(),
@@ -118,6 +135,8 @@ def _normalize_path(path: str) -> str:
 
 
 # ``config.yaml`` 键 → env 名（``apply_yaml_bridge``；env 优先于 YAML）。
+# pushChannelFlag 单列在生成器之外：它的 env 名带下划线（DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG），
+# ``_env(key.upper())`` 生成的 PUSHCHANNELFLAG 对不上文档名。
 YAML_ENV_SPEC = tuple(
     (key, _env(key.upper()), "str")
     for key in (
@@ -134,4 +153,4 @@ YAML_ENV_SPEC = tuple(
         "requireMention",
         "allowedUsers",
     )
-)
+) + (("pushChannelFlag", _env("PUSH_CHANNEL_FLAG"), "str"),)
