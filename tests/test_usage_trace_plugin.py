@@ -506,3 +506,41 @@ class TestContextAnalysisFields:
         for i in range(plugin._PRE_API_CACHE_MAX + 10):
             plugin._on_pre_api_request(api_request_id=f"bulk{i}", approx_input_tokens=1, tool_count=1)
         assert len(plugin._pre_api_cache) <= plugin._PRE_API_CACHE_MAX
+
+    def test_input_estimates_anchored_to_approx(self, plugin, tmp_path):
+        plugin._on_pre_api_request(
+            session_id="s1", turn_id="turn1", api_request_id="req5",
+            model="gpt-x", approx_input_tokens=1000, tool_count=1,
+            system_prompt="S" * 300,  # 30%
+            request_messages=[
+                {"role": "user", "content": "U" * 300},          # 30%
+                {"role": "assistant", "content": "A" * 100,
+                 "tool_calls": [{"id": "c1", "function": {"name": "f", "arguments": "{}" * 100}}]},
+                {"role": "tool", "content": "T" * 100},           # 10%
+            ],
+        )
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="turn1", api_request_id="req5",
+            model="gpt-x", api_duration=0.5,
+            usage={"input_tokens": 1000, "output_tokens": 10},
+            assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        est = api["input_estimates"]
+        assert set(est) == {"system", "tools", "user", "assistant", "tool"}
+        assert sum(est.values()) == 1000  # 锚定：五键之和恒等于 approx_input_tokens
+        # 分母含 tools 估算字符（1×900=900）与 assistant tool_calls 参数字符（实测 458）：
+        # 总字符 = 300sys+900tools+300user+458ast+100tool = 1958
+        assert est["tools"] == 460  # round(1000 × 900/1958)，tools 是最大段
+        assert est["system"] == 153  # round(1000 × 300/1958)
+        assert est["tool"] > 0 and est["assistant"] > 0 and est["user"] > 0
+
+    def test_input_estimates_omitted_without_pre(self, plugin, tmp_path):
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="turn1", api_request_id="req6",
+            model="gpt-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert "input_estimates" not in api

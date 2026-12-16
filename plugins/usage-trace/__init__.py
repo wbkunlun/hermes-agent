@@ -49,6 +49,9 @@ _SCHEMA = "hermes.usage_trace.v1"
 _QUEUE_MAX = 2000
 _BATCH_MAX = 64
 _DEDUP_SET_MAX = 4096
+# 工具定义平均字符数估算（OpenAI function schema：name+description+parameters JSON）。
+# 真实值随工具而异（几百到数千），这里取典型中位量级；仅用于 ≈ 估算组成占比。
+_TOOL_DEF_CHARS_ESTIMATE = 900
 
 # ".." collapses wholesale (path-traversal guard); other unsafe chars flatten.
 _SANITIZE_RE = re.compile(r"\.\.|[^A-Za-z0-9._-]")
@@ -377,15 +380,67 @@ def _assistant_text(msg: Any) -> str:
 
 
 def _on_pre_api_request_inner(**kw: Any) -> None:
-    """缓存 pre_api_request 的近似组成字段，供 post_api_request 补写（对齐 dsh-context 组成口径的近似）。"""
+    """缓存 pre_api_request 的近似组成字段，供 post_api_request 补写（对齐 dsh-context 组成口径的近似）。
+
+    同时按消息分类估算组成字符数（对齐 dsh-context Token Stats 的分类语义）：
+    system（系统提示词）/ tools（工具定义，按 tool_count × 900 字符/个估）/ user（用户/系统外消息）/
+    assistant（历史回复）/ tool（历史工具结果）。比例按字符数分摊到 approx_input_tokens，
+    估算值一律带 ≈ 语义（消费端 UI 标「估算」）。
+    """
     api_request_id = str(kw.get("api_request_id") or "")
     if not api_request_id:
         return
+    # ---- 分类字符数（轻量：len() 为主，不遍历大对象深层） ----
+    system_chars = 0
+    sp = kw.get("system_prompt")
+    if isinstance(sp, str):
+        system_chars = len(sp)
+    elif sp is not None:
+        try:
+            system_chars = len(json.dumps(sp, ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            system_chars = 0
+    req = kw.get("request_messages")
+    user_chars = assistant_chars = tool_chars = 0
+    if isinstance(req, list):
+        for m in req:
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role") or "")
+            content = m.get("content")
+            if isinstance(content, str):
+                n = len(content)
+            elif content is None:
+                n = 0
+            else:
+                try:
+                    n = len(json.dumps(content, ensure_ascii=False, default=str))
+                except (TypeError, ValueError):
+                    n = 0
+            # tool_calls 消息的调用参数也是上下文的一部分
+            tcs = m.get("tool_calls")
+            if isinstance(tcs, list):
+                try:
+                    n += len(json.dumps(tcs, ensure_ascii=False, default=str))
+                except (TypeError, ValueError):
+                    pass
+            if role == "assistant":
+                assistant_chars += n
+            elif role == "tool":
+                tool_chars += n
+            else:
+                user_chars += n
+    tool_def_chars = int(kw.get("tool_count") or 0) * _TOOL_DEF_CHARS_ESTIMATE
     with _pre_api_lock:
         _pre_api_cache[api_request_id] = {
             "approx_input_tokens": kw.get("approx_input_tokens") or 0,
             "tool_count": kw.get("tool_count") or 0,
             "message_count": kw.get("message_count") or 0,
+            "system_chars": system_chars,
+            "user_chars": user_chars,
+            "assistant_chars": assistant_chars,
+            "tool_result_chars": tool_chars,
+            "tool_def_chars": tool_def_chars,
         }
         if len(_pre_api_cache) > _PRE_API_CACHE_MAX:
             # 有界：超限丢弃最旧一半（崩溃丢最旧无妨，写端本就 fire-and-forget）
@@ -434,6 +489,29 @@ def _on_post_api_request_inner(**kw: Any) -> None:
         ev["approx_input_tokens"] = pre["approx_input_tokens"]
     if pre.get("tool_count"):
         ev["tool_count"] = pre["tool_count"]
+    # 组成估算（≈ 语义）：按各类字符数占比分摊 approx_input_tokens（dsh-context Token Stats 同款锚定法）。
+    # 全为 0（无 pre 或空请求）时不写。input_estimates 是「输入侧」拆分；输出侧走 usage 精确键。
+    _chars = {
+        "system": pre.get("system_chars") or 0,
+        "tools": pre.get("tool_def_chars") or 0,
+        "user": pre.get("user_chars") or 0,
+        "assistant": pre.get("assistant_chars") or 0,
+        "tool": pre.get("tool_result_chars") or 0,
+    }
+    _total_chars = sum(_chars.values())
+    _approx = pre.get("approx_input_tokens") or 0
+    if _total_chars > 0 and _approx > 0:
+        est = {}
+        assigned = 0
+        keys = list(_chars)
+        for i, k in enumerate(keys):
+            if i == len(keys) - 1:
+                est[k] = max(0, _approx - assigned)  # 余数归最后一段，保证和 = approx
+            else:
+                v = round(_approx * _chars[k] / _total_chars)
+                est[k] = v
+                assigned += v
+        ev["input_estimates"] = est
     moa = kw.get("moa_references")
     if isinstance(moa, list) and moa:
         ev["moa"] = [
