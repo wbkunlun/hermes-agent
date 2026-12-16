@@ -342,7 +342,7 @@ class TestRegister:
             lambda name, fn: registered.append(name))})()
         plugin.register(ctx)
         assert sorted(registered) == sorted([
-            "post_api_request", "api_request_error", "pre_llm_call",
+            "pre_api_request", "post_api_request", "api_request_error", "pre_llm_call",
             "post_tool_call", "post_approval_response",
             "on_session_finalize", "on_session_end",
         ])
@@ -427,3 +427,82 @@ class TestIntegrationMiniTurn:
         plugin._drain_now()
         assert not (tmp_path / "traces").exists() or \
             not list((tmp_path / "traces").glob("*.jsonl"))
+
+# ---------------------------------------------------------------------------
+# Context-analysis extension fields (Task: usage-trace 补 ttft/窗口/近似组成字段)
+# ---------------------------------------------------------------------------
+
+class TestContextAnalysisFields:
+    def test_streaming_ttft_and_context_length_written(self, plugin, tmp_path):
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="turn1", api_request_id="req1",
+            model="gpt-x", api_duration=2.0,
+            started_at=1000.0, first_chunk_at=1000.512,
+            context_length=200000, message_count=6,
+            usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert api["ttft_ms"] == 512.0  # (1000.512 − 1000) × 1000
+        assert api["context_length"] == 200000
+        assert api["message_count"] == 6
+
+    def test_non_streamed_omits_ttft(self, plugin, tmp_path):
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="turn1", api_request_id="req1",
+            model="gpt-x", api_duration=0.5,
+            started_at=1000.0, first_chunk_at=None,  # 非流式/无首包
+            usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert "ttft_ms" not in api
+        assert "context_length" not in api  # 未提供 → 缺键
+
+    def test_pre_to_post_cache_fills_approx_fields(self, plugin, tmp_path):
+        plugin._on_pre_api_request(
+            session_id="s1", turn_id="turn1", api_request_id="req2",
+            model="gpt-x", approx_input_tokens=2048, tool_count=12,
+            message_count=4,
+        )
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="turn1", api_request_id="req2",
+            model="gpt-x", api_duration=0.5,
+            usage={"input_tokens": 2048, "output_tokens": 100},
+            assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert api["approx_input_tokens"] == 2048
+        assert api["tool_count"] == 12
+        assert api["message_count"] == 4  # post 侧直传优先
+
+    def test_post_without_pre_omits_approx_fields(self, plugin, tmp_path):
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="turn1", api_request_id="req3",
+            model="gpt-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert "approx_input_tokens" not in api
+        assert "tool_count" not in api
+
+    def test_cache_is_consumed_and_bounded(self, plugin, tmp_path):
+        # 消费后删除：同样 api_request_id 再触发 post，不再带近似字段
+        plugin._on_pre_api_request(api_request_id="req4", approx_input_tokens=10, tool_count=2)
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="turn1", api_request_id="req4",
+            model="gpt-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="turn1", api_request_id="req4",
+            model="gpt-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        evs = [e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request"]
+        assert evs[0].get("approx_input_tokens") == 10
+        assert "approx_input_tokens" not in evs[1]  # 缓存已消费
+        # 有界：超限只保留最近一半
+        for i in range(plugin._PRE_API_CACHE_MAX + 10):
+            plugin._on_pre_api_request(api_request_id=f"bulk{i}", approx_input_tokens=1, tool_count=1)
+        assert len(plugin._pre_api_cache) <= plugin._PRE_API_CACHE_MAX

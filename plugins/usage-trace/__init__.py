@@ -73,6 +73,12 @@ _atexit_registered = False
 _seen_user_turns: set = set()
 _seen_lock = threading.Lock()
 
+# pre_api_request → api_request 近似组成字段缓存：key 是 api_request_id，
+# post_api_request 消费后删除（有界，防泄漏；崩溃丢最旧无妨，写端本就 fire-and-forget）。
+_PRE_API_CACHE_MAX = 512
+_pre_api_cache: dict[str, dict[str, Any]] = {}
+_pre_api_lock = threading.Lock()
+
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -370,6 +376,22 @@ def _assistant_text(msg: Any) -> str:
     return ""
 
 
+def _on_pre_api_request_inner(**kw: Any) -> None:
+    """缓存 pre_api_request 的近似组成字段，供 post_api_request 补写（对齐 dsh-context 组成口径的近似）。"""
+    api_request_id = str(kw.get("api_request_id") or "")
+    if not api_request_id:
+        return
+    with _pre_api_lock:
+        _pre_api_cache[api_request_id] = {
+            "approx_input_tokens": kw.get("approx_input_tokens") or 0,
+            "tool_count": kw.get("tool_count") or 0,
+            "message_count": kw.get("message_count") or 0,
+        }
+        if len(_pre_api_cache) > _PRE_API_CACHE_MAX:
+            # 有界：超限丢弃最旧一半（崩溃丢最旧无妨，写端本就 fire-and-forget）
+            for k in list(_pre_api_cache)[: _PRE_API_CACHE_MAX // 2]:
+                _pre_api_cache.pop(k, None)
+
 def _on_post_api_request_inner(**kw: Any) -> None:
     usage = kw.get("usage") if isinstance(kw.get("usage"), dict) else {}
     model = kw.get("response_model") or kw.get("model") or ""
@@ -379,6 +401,8 @@ def _on_post_api_request_inner(**kw: Any) -> None:
         turn_id=str(kw.get("turn_id") or ""),
         api_request_id=str(kw.get("api_request_id") or ""),
     )
+    with _pre_api_lock:
+        pre = _pre_api_cache.pop(link["api_request_id"], None) or {}
     ev = _base("api_request", **link)
     ev.update({
         "model": model,
@@ -391,6 +415,25 @@ def _on_post_api_request_inner(**kw: Any) -> None:
         "assistant_content_chars": kw.get("assistant_content_chars", 0),
         "assistant_tool_call_count": kw.get("assistant_tool_call_count", 0),
     })
+    # 上下文分析字段（上游扩展，全部可选缺省不写；消费端按缺键降级）：
+    # ttft_ms = (first_chunk_at − started_at) × 1000，仅流式且首包时间可用时写。
+    if kw.get("first_chunk_at") is not None and kw.get("started_at") is not None:
+        try:
+            ttft = (float(kw["first_chunk_at"]) - float(kw["started_at"])) * 1000
+            if ttft >= 0:
+                ev["ttft_ms"] = round(ttft, 1)
+        except (TypeError, ValueError):
+            pass
+    if kw.get("context_length") is not None:
+        ev["context_length"] = kw["context_length"]
+    if kw.get("message_count"):
+        ev["message_count"] = kw["message_count"]
+    elif pre.get("message_count"):
+        ev["message_count"] = pre["message_count"]
+    if pre.get("approx_input_tokens"):
+        ev["approx_input_tokens"] = pre["approx_input_tokens"]
+    if pre.get("tool_count"):
+        ev["tool_count"] = pre["tool_count"]
     moa = kw.get("moa_references")
     if isinstance(moa, list) and moa:
         ev["moa"] = [
@@ -514,6 +557,7 @@ def _on_session_finalize_inner(**kw: Any) -> None:
     _enqueue(ev)
 
 
+_on_pre_api_request = _guard(_on_pre_api_request_inner)
 _on_post_api_request = _guard(_on_post_api_request_inner)
 _on_api_request_error = _guard(_on_api_request_error_inner)
 _on_pre_llm_call = _guard(_on_pre_llm_call_inner)
@@ -526,6 +570,7 @@ def register(ctx) -> None:
     if not _enabled():
         logger.info("usage-trace: disabled via HERMES_USAGE_TRACE")
         return
+    ctx.register_hook("pre_api_request", _on_pre_api_request)
     ctx.register_hook("post_api_request", _on_post_api_request)
     ctx.register_hook("api_request_error", _on_api_request_error)
     ctx.register_hook("pre_llm_call", _on_pre_llm_call)
