@@ -7,8 +7,11 @@ import weakref
 import hashlib
 import hmac
 import json
+import logging
 
 from persistence.core.errors import AuthorityRefusal
+
+logger = logging.getLogger(__name__)
 
 _callback: ContextVar[tuple | None] = ContextVar('native_ingress_callback', default=None)
 _relay_callback: ContextVar[tuple | None] = ContextVar('relay_ingress_callback', default=None)
@@ -136,9 +139,34 @@ def _binding(runner, source, profile):
     platform = Platform.RELAY if relay else source.platform
     candidates = [(owner, mapping.get(platform)) for owner, mapping in registries]
     adapter = next((adapter for owner, adapter in candidates if owner == profile), None)
-    if adapter is None or sum(item is adapter for _, item in candidates) != 1:
+    bound_profile = profile
+    strict_fail = adapter is None or sum(item is adapter for _, item in candidates) != 1
+    if strict_fail and not relay:
+        # Socket-only plugin platforms (no discoverable credential — ``_adapter_credential_fingerprint``
+        # returns None for them) may bind through the DEFAULT table (candidates[0], the None-owned
+        # registry the primary handler these messages arrive through serves) when the strict
+        # owner==profile + uniqueness lookup refuses — e.g. a stale profile-map mirror of the same
+        # instance breaks uniqueness. The connector below pins them "by platform + owning profile
+        # rather than being refused as not_found" (the documented intent), and credential-conflict
+        # detection already skips them (fingerprint None), so the uniqueness guard loses nothing it
+        # protects. Anything else — credential platforms, no default-table registration at all —
+        # keeps the strict refusal.
+        default_adapter = candidates[0][1]
+        if default_adapter is not None and runner._adapter_credential_fingerprint(default_adapter) is None:
+            bound_profile, adapter, strict_fail = None, default_adapter, False
+            logger.warning(
+                "[ingress-binding] %s: strict owner==profile lookup refused (stamped=%r, registry "
+                "hits=%s) — bound to the default-table registration (socket-only plugin fallback)",
+                source.platform.value, profile,
+                [(getattr(o, 'value', o), item is not None) for o, item in candidates])
+    if strict_fail:
+        logger.warning(
+            "[ingress-binding] %s refused not_found: stamped transport profile=%r, "
+            "registry hits=%s", source.platform.value, profile,
+            [(getattr(owner, 'value', owner), 'set' if item is not None else 'missing')
+             for owner, item in candidates])
         raise AuthorityRefusal('not_found')
-    home = getattr(runner, '_native_transport_homes', {}).get(profile)
+    home = getattr(runner, '_native_transport_homes', {}).get(bound_profile)
     if home is None or not home.is_dir():
         raise AuthorityRefusal('profile_mismatch')
     runtime_home = home
@@ -164,10 +192,13 @@ def _binding(runner, source, profile):
         primary = next((name for name, path in homes.items() if path == launch), None)
         if primary is None:
             raise AuthorityRefusal('profile_mismatch')
-        owner_name = profile or primary
+        # The fallback bound the adapter to its real owning profile; every owner/home decision
+        # below must read that owner (never the stamped one), or the mismatch we just tolerated
+        # re-enters as profile_mismatch. Non-fallback paths keep bound_profile == profile.
+        owner_name = bound_profile or primary
         if homes.get(owner_name) != home:
             raise AuthorityRefusal('profile_mismatch')
-        runtime_profile = _runtime_profile(runner, source, profile, owner_name, homes, relay)
+        runtime_profile = _runtime_profile(runner, source, bound_profile, owner_name, homes, relay)
         if (source.profile or primary) != runtime_profile or runtime_profile not in homes:
             raise AuthorityRefusal('profile_mismatch')
         runtime_home = homes[runtime_profile]
@@ -194,7 +225,7 @@ def _binding(runner, source, profile):
     provenance = {'transport_home': str(home), 'runtime_home': str(runtime_home),
                   'platform': source.platform.value, 'connector': connector}
     if multiplex:
-        provenance['transport_profile'] = profile
+        provenance['transport_profile'] = bound_profile
     if relay:
         provenance['relay'] = _relay_seal(transport, source, provenance)
     return adapter, home, runtime_home, provenance
