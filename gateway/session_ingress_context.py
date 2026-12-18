@@ -142,6 +142,28 @@ def _binding(runner, source, profile):
     bound_profile = profile
     strict_fail = adapter is None or sum(item is adapter for _, item in candidates) != 1
     if strict_fail and not relay:
+        # Platform-key name normalization: the assembly loop and the config key may disagree on
+        # the platform NAME spelling (manifest ``digital-employee`` vs directory
+        # ``digital_employee``) — two Platform members naming ONE plugin, so the strict lookup
+        # misses a live registration. Retry the same lookup with the alternate spelling before
+        # refusing; owner==profile and the uniqueness guard apply unchanged on the retry.
+        alt_value = platform.value.replace('_', '-') if '_' in platform.value else platform.value.replace('-', '_')
+        # Fetch the member the registry itself is keyed under: ``Platform(alt)`` would run the
+        # alias normalization and hand back the very member we just missed. ``_value2member_map_``
+        # holds the live member for a spelling the assembly loop actually used (a pseudo member
+        # minted from the manifest name), or None when nobody registered that spelling.
+        alt_platform = Platform._value2member_map_.get(alt_value)
+        if alt_platform is not None:
+            alt_candidates = [(owner, mapping.get(alt_platform)) for owner, mapping in registries]
+            alt_adapter = next((a for owner, a in alt_candidates if owner == profile), None)
+            if alt_adapter is not None and sum(item is alt_adapter for _, item in alt_candidates) == 1:
+                platform, candidates, adapter = alt_platform, alt_candidates, alt_adapter
+                strict_fail = False
+                logger.warning(
+                    "[ingress-binding] %s: strict lookup missed — bound via alternate platform "
+                    "spelling %r (assembly/config name disagreement)",
+                    source.platform.value, alt_value)
+    if strict_fail and not relay:
         # Socket-only plugin platforms (no discoverable credential — ``_adapter_credential_fingerprint``
         # returns None for them) may bind through the DEFAULT table (candidates[0], the None-owned
         # registry the primary handler these messages arrive through serves) when the strict
@@ -243,7 +265,16 @@ def capture_provenance(runner, event):
         owner = (adapter, context[3])
     else:
         owner = runner._transport_owner(event.source)
-    if owner is None or owner[0] is not adapter or home != context[2]:
+    if owner is None or owner[0] is not adapter:
+        # Name-split fallback (DPMS 569964 现场): ``_transport_owner`` resolves the owning profile
+        # by the source's platform spelling and can miss the registration the binding above just
+        # proved unique under the alternate spelling. The callback's own transport ref is the
+        # receiving adapter — if it IS the bound adapter, the transport identity holds and only
+        # the member spelling disagreed.
+        ref = getattr(event.source, "_transport_adapter_ref", None)
+        if (ref() if callable(ref) else None) is not adapter:
+            raise AuthorityRefusal('not_found')
+    elif home != context[2]:
         raise AuthorityRefusal('not_found')
     return provenance
 

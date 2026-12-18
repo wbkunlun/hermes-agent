@@ -118,6 +118,37 @@ async def test_stale_profile_mirror_breaking_uniqueness_now_binds(tmp_path, monk
 
 
 @pytest.mark.asyncio
+async def test_manifest_name_member_registration_binds_via_name_normalization(tmp_path, monkeypatch):
+    """DPMS 569964 现场形态：装配循环以 manifest 名（kebab）的 Platform 成员入主表，而
+    source.platform 是目录名（snake）成员——同一插件的两个 Platform 键。归一双查必须命中。"""
+    root, homes = _reserve_homes(tmp_path, monkeypatch)
+    runner = _runner(root, homes)
+    process_ownership.reserve([home for _, home in homes])
+    try:
+        await initialize_gateway_runtime(runner)
+        register_transport_home(runner, None, root)
+        adapter = _FakeAdapter()
+        # 生产现场：装配 mint 了 kebab 伪成员当主表键（独立于 snake 成员）
+        kebab_member = Platform._add_pseudo_member("digital-employee")
+        runner.adapters = {kebab_member: adapter}
+
+        source = SessionSource(
+            platform=DE, chat_id="conv-1", chat_type="dm", user_id="u1", user_name="u1")
+        source._transport_adapter_ref = weakref.ref(adapter)
+        event = MessageEvent(
+            text="hello", message_type=MessageType.TEXT, source=source, message_id="probe-msg")
+        with native_callback(runner, event, root, None):
+            provenance = capture_provenance(runner, event)
+        assert isinstance(provenance, dict), "name-normalized binding must not be refused"
+        assert provenance["platform"] == "digital_employee"
+    finally:
+        for authority in list(getattr(runner, "session_authorities", []) or []):
+            close_stores_under(authority.persistence.scope.profile_dir)
+        for _, home in homes:
+            process_ownership.release(home)
+
+
+@pytest.mark.asyncio
 async def test_credential_platform_keeps_the_strict_guard(tmp_path, monkeypatch):
     """A credential-bearing platform keeps owner==profile + uniqueness — no fallback."""
     code = await _capture(tmp_path, monkeypatch, mirror_into_profile="guest",

@@ -782,6 +782,24 @@ def log_adapter_creation_refusal(platform: Platform, entry, backoff: int) -> Non
     registry's own validate/factory logs above carry the detail). create_adapter returning None
     collapses both; this names the failing stage."""
     if entry is None:
+        # The registry is keyed by manifest name; ``platform.value`` may be the directory-name
+        # spelling. Normalize before concluding "never loaded" (DPMS 569964现场: registry held
+        # "digital-employee" while the retry loop queried "digital_employee").
+        alt_value = (platform.value.replace('_', '-') if '_' in platform.value
+                     else platform.value.replace('-', '_'))
+        from gateway.config import Platform as _P
+        alt_entry = None
+        member = _P._value2member_map_.get(alt_value)
+        if member is not None:
+            with contextlib.suppress(Exception):
+                alt_entry = platform_registry.get(member.value)
+        if alt_entry is not None:
+            logger.warning(
+                "Reconnect %s: adapter creation keeps returning None, but the platform IS "
+                "registered under its alternate spelling %r (%s) — the retry loop is querying a "
+                "different Platform member than the assembly loop connected; retrying in %ds",
+                platform.value, alt_value, alt_entry.label, backoff)
+            return
         logger.warning(
             "Reconnect %s: adapter creation keeps returning None because the platform has NO "
             "platform-registry entry — the plugin never loaded (deny-listed in plugins.disabled, "
