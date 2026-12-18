@@ -71,9 +71,22 @@ def _resolve_platform() -> Platform:
 
     两个名字来源不同：插件加载器从 manifest ``name: digital-employee-platform``
     派生出注册表键 ``digital-employee``，而 ``Platform(...)`` 对 bundled 插件按
-    **目录名**解析出 ``digital_employee``。适配器用后者（``_missing_`` 能直接解析的
-    那个），注册表查询时两种都认——``authz_mixin`` 按 ``platform.value`` 查表。
+    **目录名**解析出 ``digital_employee``。
+
+    DPMS 569964 现场（2026-12-18）：装配循环以 manifest 名的成员入主表（kebab
+    伪成员），而这里返回 snake 成员——同一插件出现两个 Platform 键：主表 kebab /
+    source.platform 与全部查询 snake → admission 全链 ``not_found``（_binding、
+    _transport_owner、_adapter_for_source 四处同源 miss）。修为返回与注册表键
+    一致的成员（registry 已按 kebab 注册时取它的成员实例）；registry 未注册时
+    （纯单测/早期）维持 snake 目录名成员。
     """
+    # registry 存在时 _value2member_map_.get 不抛（dict.get）；import 失败属环境残缺，
+    # 回退目录名成员即可——不捕异常（BLE001/S110），让真实错误显形。
+    from gateway.platform_registry import platform_registry
+    if platform_registry.get("digital-employee") is not None:
+        member = Platform._value2member_map_.get("digital-employee")
+        if member is not None:
+            return member
     return Platform("digital_employee")
 
 
