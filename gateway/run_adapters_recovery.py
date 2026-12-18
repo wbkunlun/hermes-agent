@@ -771,3 +771,24 @@ class GatewaySecondaryReconnectMixin:
         ))
         if adapter is not None:  # the failed predecessor still owns its bot while it waits to reconnect
             self._hold_secondary_claims(profile_name, platform, task, self._adapter_claims(platform, adapter))
+
+
+def log_adapter_creation_refusal(platform: Platform, entry, backoff: int) -> None:
+    """WHY adapter creation keeps returning None, once per reconnect backoff round (DPMS 569964).
+
+    An operator staring at "Reconnect <p>: no adapter yet" forever cannot tell a plugin that never
+    loads (deny-listed, not in plugins.enabled, load raised, not bundled — no listener exists in
+    this process at all) from a validate_config/dependency failure (registry entry present; the
+    registry's own validate/factory logs above carry the detail). create_adapter returning None
+    collapses both; this names the failing stage."""
+    if entry is None:
+        logger.warning(
+            "Reconnect %s: adapter creation keeps returning None because the platform has NO "
+            "platform-registry entry — the plugin never loaded (deny-listed in plugins.disabled, "
+            "absent from plugins.enabled, load raised, or not bundled). No listener exists in this "
+            "process for it; retrying in %ds", platform.value, backoff)
+    else:
+        logger.warning(
+            "Reconnect %s: adapter creation keeps returning None but the platform IS registered "
+            "(%s) — check validate_config/dependency logs above; retrying in %ds",
+            platform.value, entry.label, backoff)

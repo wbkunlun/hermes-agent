@@ -33,6 +33,7 @@ from gateway.run_adapters_recovery import (
     _StagedProfileAdapter,
     _adapter_unavailable_message,
     discount_suspended_wait,
+    log_adapter_creation_refusal as _log_adapter_creation_refusal,
 )
 from gateway.run_shutdown import _log_suppressed
 from gateway.session import SessionSource
@@ -868,7 +869,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 backoff = self._bump_reconnect_backoff(
                     platform, info, attempt, "adapter_unavailable", _adapter_unavailable_message(platform),
                 )
-                logger.info("Reconnect %s: no adapter yet, next retry in %ds", platform.value, backoff)
+                _log_adapter_creation_refusal(
+                    platform, platform_registry.get(platform.value), backoff)
                 return
             carry_inbound_dedup(info.get("predecessor"), adapter)
             self._wire_adapter_handlers(adapter)
