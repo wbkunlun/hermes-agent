@@ -132,6 +132,75 @@ def _runtime_profile(runner, source, profile, owner_name, homes, relay):
     return owner_name
 
 
+def _alternate_spelling_lookup(runner, platform, registries, profile):
+    """Re-run the strict lookup under the platform name's other spelling (snake↔kebab).
+
+    The assembly loop and the config key can disagree on the NAME spelling (manifest
+    ``digital-employee`` vs directory ``digital_employee``) — two Platform members naming ONE
+    plugin, so the strict lookup misses a live registration. Returns the alternate candidates and
+    adapter when the alternate spelling holds a unique, owner-matching registration; else (None, None).
+    """
+    from gateway.config import Platform
+    alt_value = platform.value.replace('_', '-') if '_' in platform.value else platform.value.replace('-', '_')
+    # Fetch the member the registry itself is keyed under: ``Platform(alt)`` would run the
+    # alias normalization and hand back the very member we just missed. ``_value2member_map_``
+    # holds the live member for a spelling the assembly loop actually used (a pseudo member
+    # minted from the manifest name), or None when nobody registered that spelling.
+    alt_platform = Platform._value2member_map_.get(alt_value)
+    if alt_platform is None:
+        return None, None
+    alt_candidates = [(owner, mapping.get(alt_platform)) for owner, mapping in registries]
+    alt_adapter = next((a for owner, a in alt_candidates if owner == profile), None)
+    if alt_adapter is None or sum(item is alt_adapter for _, item in alt_candidates) != 1:
+        return None, None
+    return alt_candidates, alt_adapter
+
+
+def _default_table_socket_only_adapter(runner, candidates):
+    """The default-table registration (candidates[0], the None-owned registry the primary handler
+    serves) when it holds a credential-less instance — the socket-only plugin fallback target;
+    None for credential platforms or when the default table has no registration at all."""
+    default_adapter = candidates[0][1]
+    if default_adapter is None:
+        return None
+    if runner._adapter_credential_fingerprint(default_adapter) is not None:
+        return None
+    return default_adapter
+
+
+def _relaxed_binding(runner, platform, candidates, registries, profile, relay):
+    """The two documented relaxations of the strict binding, in priority order (DPMS 569964).
+
+    1. Platform-key name normalization (``_alternate_spelling_lookup``): the assembly loop may key
+       the registry under the manifest spelling while the source carries the directory spelling.
+    2. Socket-only plugin platforms (no discoverable credential) may bind through the DEFAULT table
+       (candidates[0], the None-owned registry the primary handler serves) when the strict
+       owner==profile + uniqueness lookup refuses — the connector pins them "by platform + owning
+       profile rather than being refused as not_found", and credential-conflict detection already
+       skips them.
+
+    Returns ``(candidates, adapter, bound_profile)`` for the relaxed binding, or ``(None, None,
+    None)`` to keep the strict refusal.
+    """
+    if relay:
+        return None, None, None
+    alt_candidates, alt_adapter = _alternate_spelling_lookup(runner, platform, registries, profile)
+    if alt_adapter is not None:
+        logger.warning(
+            "[ingress-binding] %s: strict lookup missed — bound via alternate platform spelling "
+            "(assembly/config name disagreement)", platform.value)
+        return alt_candidates, alt_adapter, profile
+    socket_only = _default_table_socket_only_adapter(runner, candidates)
+    if socket_only is not None:
+        logger.warning(
+            "[ingress-binding] %s: strict owner==profile lookup refused (stamped=%r, registry "
+            "hits=%s) — bound to the default-table registration (socket-only plugin fallback)",
+            platform.value, profile,
+            [(getattr(o, 'value', o), item is not None) for o, item in candidates])
+        return candidates, socket_only, None
+    return None, None, None
+
+
 def _binding(runner, source, profile):
     registries = [(None, runner.adapters), *getattr(runner, '_profile_adapters', {}).items()]
     from gateway.config import Platform
@@ -142,45 +211,10 @@ def _binding(runner, source, profile):
     bound_profile = profile
     strict_fail = adapter is None or sum(item is adapter for _, item in candidates) != 1
     if strict_fail and not relay:
-        # Platform-key name normalization: the assembly loop and the config key may disagree on
-        # the platform NAME spelling (manifest ``digital-employee`` vs directory
-        # ``digital_employee``) — two Platform members naming ONE plugin, so the strict lookup
-        # misses a live registration. Retry the same lookup with the alternate spelling before
-        # refusing; owner==profile and the uniqueness guard apply unchanged on the retry.
-        alt_value = platform.value.replace('_', '-') if '_' in platform.value else platform.value.replace('-', '_')
-        # Fetch the member the registry itself is keyed under: ``Platform(alt)`` would run the
-        # alias normalization and hand back the very member we just missed. ``_value2member_map_``
-        # holds the live member for a spelling the assembly loop actually used (a pseudo member
-        # minted from the manifest name), or None when nobody registered that spelling.
-        alt_platform = Platform._value2member_map_.get(alt_value)
-        if alt_platform is not None:
-            alt_candidates = [(owner, mapping.get(alt_platform)) for owner, mapping in registries]
-            alt_adapter = next((a for owner, a in alt_candidates if owner == profile), None)
-            if alt_adapter is not None and sum(item is alt_adapter for _, item in alt_candidates) == 1:
-                platform, candidates, adapter = alt_platform, alt_candidates, alt_adapter
-                strict_fail = False
-                logger.warning(
-                    "[ingress-binding] %s: strict lookup missed — bound via alternate platform "
-                    "spelling %r (assembly/config name disagreement)",
-                    source.platform.value, alt_value)
-    if strict_fail and not relay:
-        # Socket-only plugin platforms (no discoverable credential — ``_adapter_credential_fingerprint``
-        # returns None for them) may bind through the DEFAULT table (candidates[0], the None-owned
-        # registry the primary handler these messages arrive through serves) when the strict
-        # owner==profile + uniqueness lookup refuses — e.g. a stale profile-map mirror of the same
-        # instance breaks uniqueness. The connector below pins them "by platform + owning profile
-        # rather than being refused as not_found" (the documented intent), and credential-conflict
-        # detection already skips them (fingerprint None), so the uniqueness guard loses nothing it
-        # protects. Anything else — credential platforms, no default-table registration at all —
-        # keeps the strict refusal.
-        default_adapter = candidates[0][1]
-        if default_adapter is not None and runner._adapter_credential_fingerprint(default_adapter) is None:
-            bound_profile, adapter, strict_fail = None, default_adapter, False
-            logger.warning(
-                "[ingress-binding] %s: strict owner==profile lookup refused (stamped=%r, registry "
-                "hits=%s) — bound to the default-table registration (socket-only plugin fallback)",
-                source.platform.value, profile,
-                [(getattr(o, 'value', o), item is not None) for o, item in candidates])
+        relaxed = _relaxed_binding(runner, platform, candidates, registries, profile, relay)
+        if relaxed[1] is not None:
+            candidates, adapter, bound_profile = relaxed
+            strict_fail = False
     if strict_fail:
         logger.warning(
             "[ingress-binding] %s refused not_found: stamped transport profile=%r, "

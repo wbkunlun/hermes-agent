@@ -781,6 +781,7 @@ def log_adapter_creation_refusal(platform: Platform, entry, backoff: int) -> Non
     this process at all) from a validate_config/dependency failure (registry entry present; the
     registry's own validate/factory logs above carry the detail). create_adapter returning None
     collapses both; this names the failing stage."""
+    from gateway.platform_registry import platform_registry
     if entry is None:
         # The registry is keyed by manifest name; ``platform.value`` may be the directory-name
         # spelling. Normalize before concluding "never loaded" (DPMS 569964现场: registry held
