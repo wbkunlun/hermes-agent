@@ -30,7 +30,30 @@ def stream_diag_init() -> dict[str, Any]:
         # True once a terminal finish_reason is seen on this attempt: tells a mid-flight
         # transport failure (False) from an error raised after completion (#102766).
         "finish_reason_seen": False,
+        # fork 2026-12-18 (DPMS 569368): per-attempt stream phase bounds for the
+        # usage-trace reasoning/text/toolarg timing split ({phase: [first_at, last_at]});
+        # _new_diag() rebuilds this dict per attempt, so a killed attempt never leaks its
+        # phases into the retry that succeeds.
+        "phases": {},
     }
+
+
+# fork 2026-12-18 (DPMS 569368): O(1) phase-bound stamping for the stream loop — the delta
+# classifier already knows which branch a chunk belongs to; recording [first, last] epoch
+# bounds there lets post_api_request report reasoning/text/toolarg timing without a state
+# machine of its own. Best-effort: never let diagnostics break the stream.
+def stamp_stream_phase(diag: Any, phase: str, t: float) -> None:
+    try:
+        if not isinstance(diag, dict):
+            return
+        phases = diag.setdefault("phases", {})
+        bounds = phases.get(phase)
+        if bounds is None:
+            phases[phase] = [t, t]
+        else:
+            bounds[1] = t
+    except Exception:
+        pass
 
 
 def stream_diag_capture_response(agent: Any, diag: dict[str, Any], http_response: Any) -> None:

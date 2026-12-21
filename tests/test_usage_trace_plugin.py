@@ -345,6 +345,8 @@ class TestRegister:
             "pre_api_request", "post_api_request", "api_request_error", "pre_llm_call",
             "post_tool_call", "post_approval_response",
             "on_session_finalize", "on_session_end",
+            # fork 2026-12-18 (DPMS 569368)：压缩精确事件（post_compaction 双轨）
+            "post_compaction",
         ])
 
     def test_register_noop_when_disabled(self, plugin, monkeypatch):
@@ -544,3 +546,215 @@ class TestContextAnalysisFields:
         plugin._drain_now()
         api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
         assert "input_estimates" not in api
+
+
+# ---------------------------------------------------------------------------
+# fork 2026-12-18 (DPMS 569368)：流内分段耗时 / prompt_breakdown / 压缩事件（需求1/2/3）
+# ---------------------------------------------------------------------------
+
+class TestStreamPhaseTiming:
+    """需求1：phase_times（流式监控 diag 的 [first,last] 边界）→ reasoning_ms/text_ms/toolarg_ms。"""
+
+    def test_phase_times_written_as_ms(self, plugin, tmp_path):
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=5.5,
+            started_at=1000.0, first_chunk_at=1000.5,
+            phase_times={
+                "reasoning": [1000.5, 1003.7],   # 3200ms
+                "text": [1003.8, 1004.74],       # 940ms
+                "toolarg": [1004.8, 1005.0],     # 200ms（首 1004.8 在 last text 之后）
+            },
+            usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert api["reasoning_ms"] == 3200.0
+        assert api["text_ms"] == 940.0
+        assert api["toolarg_ms"] == 200.0
+        # 段间空窗不计入任何段 → 四段之和 ≤ duration_ms 恒成立
+        assert api["ttft_ms"] + api["reasoning_ms"] + api["text_ms"] + api["toolarg_ms"] <= api["duration_ms"] + 0.1
+
+    def test_missing_phases_omitted_individually(self, plugin, tmp_path):
+        # 纯 tool_calls 流：无 text delta → text_ms 缺键，其余照写
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=2.0,
+            started_at=1000.0, first_chunk_at=1000.5,
+            phase_times={"reasoning": [1000.5, 1001.0], "toolarg": [1001.1, 1001.6]},
+            usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert api["reasoning_ms"] == 500.0
+        assert api["toolarg_ms"] == 500.0
+        assert "text_ms" not in api
+
+    def test_phase_times_none_omits_all(self, plugin, tmp_path):
+        # 非流式 / anthropic / codex wire：phase_times=None → 三键全缺
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=0.5,
+            started_at=1000.0, first_chunk_at=None, phase_times=None,
+            usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert "reasoning_ms" not in api
+        assert "text_ms" not in api
+        assert "toolarg_ms" not in api
+
+    def test_malformed_phase_bounds_degrade(self, plugin, tmp_path):
+        # 畸形形态：len!=2 / 负差 / 非数值 → 对应键缺，合法键照写
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=1.0,
+            started_at=1000.0, first_chunk_at=1000.1,
+            phase_times={
+                "reasoning": [1000.1],           # len != 2 → 缺
+                "text": [1000.5, 1000.3],        # 负差 → 缺
+                "toolarg": ["x", "y"],           # 非数值 → 缺
+            },
+            usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert "reasoning_ms" not in api
+        assert "text_ms" not in api
+        assert "toolarg_ms" not in api
+
+
+class TestPromptBreakdown:
+    """需求2：pre 侧 prompt_breakdown（core 引擎估算）→ api_request 行透传。"""
+
+    def test_pre_breakdown_passthrough(self, plugin, tmp_path):
+        plugin._on_pre_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", approx_input_tokens=2048, tool_count=12,
+            prompt_breakdown={"system_tokens": 29400, "tools_tokens": 8900, "messages_tokens": 158000},
+        )
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=0.5,
+            usage={"input_tokens": 196300}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert api["prompt_breakdown"] == {"system_tokens": 29400, "tools_tokens": 8900, "messages_tokens": 158000}
+        assert "input_estimates" in api  # 与既有 ≈ 估算并列共存
+
+    def test_missing_breakdown_omits_key(self, plugin, tmp_path):
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert "prompt_breakdown" not in api
+
+    def test_non_dict_breakdown_ignored(self, plugin, tmp_path):
+        plugin._on_pre_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            prompt_breakdown="garbage",
+        )
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert "prompt_breakdown" not in api
+
+
+class TestCompactionEvents:
+    """需求3：post_compaction → 独立 compaction 行 + 下一次 api_request 行带 compacted/recovered_tokens。"""
+
+    def _compact(self, plugin, **kw):
+        payload = {"session_id": "s1", "kind": "summarize", "reason": "turn_start_threshold",
+                   "before_tokens": 100_000, "after_tokens": 82_000, "messages_removed": 40}
+        payload.update(kw)
+        plugin._on_post_compaction(**payload)
+
+    def test_compaction_event_row_and_pending_marker(self, plugin, tmp_path):
+        self._compact(plugin)
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        events = _lines(plugin, tmp_path, "s1")
+        comp = next(e for e in events if e["event"] == "compaction")
+        assert comp["kind"] == "summarize"
+        assert comp["trigger"] == "turn_start_threshold"
+        assert comp["recovered_tokens"] == 18_000  # 100000-82000
+        assert comp["messages_removed"] == 40
+        assert comp["schema"] == "hermes.usage_trace.v1"
+        api = next(e for e in events if e["event"] == "api_request")
+        assert api["compacted"] is True
+        assert api["recovered_tokens"] == 18_000
+
+    def test_marker_consumed_once(self, plugin, tmp_path):
+        self._compact(plugin)
+        for rid in ("r1", "r2"):
+            plugin._on_post_api_request(
+                session_id="s1", turn_id="t1", api_request_id=rid,
+                model="glm-x", api_duration=0.5, usage={}, assistant_message=None,
+            )
+        plugin._drain_now()
+        evs = [e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request"]
+        assert evs[0]["compacted"] is True
+        assert "compacted" not in evs[1]  # pop 一次性消费
+
+    def test_two_compactions_one_marker(self, plugin, tmp_path):
+        self._compact(plugin)
+        self._compact(plugin, kind="prune_tool_results", before_tokens=90_000, after_tokens=88_000)
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        events = _lines(plugin, tmp_path, "s1")
+        assert sum(1 for e in events if e["event"] == "compaction") == 2  # 两行事件
+        apis = [e for e in events if e["event"] == "api_request"]
+        assert len(apis) == 1 and apis[0]["recovered_tokens"] == 2_000  # 后一次覆盖 pending
+
+    def test_unknown_tokens_still_marks_compacted(self, plugin, tmp_path):
+        self._compact(plugin, before_tokens=None, after_tokens=None, messages_removed=None)
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        events = _lines(plugin, tmp_path, "s1")
+        comp = next(e for e in events if e["event"] == "compaction")
+        assert "recovered_tokens" not in comp
+        api = next(e for e in events if e["event"] == "api_request")
+        assert api["compacted"] is True
+        assert "recovered_tokens" not in api
+
+    def test_no_compaction_no_keys(self, plugin, tmp_path):
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert "compacted" not in api
+        assert "recovered_tokens" not in api
+
+    def test_bool_tokens_are_not_ints(self, plugin, tmp_path):
+        # bool 是 int 的子类：严格排除，避免 before=True 之类垃圾进 recovered_tokens
+        self._compact(plugin, before_tokens=True, after_tokens=False)
+        plugin._drain_now()
+        comp = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "compaction")
+        assert "recovered_tokens" not in comp
+
+    def test_session_isolation(self, plugin, tmp_path):
+        self._compact(plugin, session_id="s-other")
+        plugin._on_post_api_request(
+            session_id="s1", turn_id="t1", api_request_id="r1",
+            model="glm-x", api_duration=0.5, usage={}, assistant_message=None,
+        )
+        plugin._drain_now()
+        api = next(e for e in _lines(plugin, tmp_path, "s1") if e["event"] == "api_request")
+        assert "compacted" not in api  # 别的 session 的压缩不串到本 session

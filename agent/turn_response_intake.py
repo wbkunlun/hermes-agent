@@ -96,6 +96,11 @@ def _fire_post_api_request_hook(
                 # First stream chunk time (epoch s); None if not streamed / no chunk.
                 # TTFB = first_chunk_at - started_at.
                 first_chunk_at=getattr(agent, "_last_api_first_chunk_at", None),
+                # fork 2026-12-18 (DPMS 569368): per-phase [first_at, last_at] epoch bounds
+                # (reasoning/text/toolarg) from the stream diag; None when not streamed or
+                # the attempt was abandoned mid-deltas (partial-stub early return skips the
+                # diag copy, exactly like first_chunk_at).
+                phase_times=getattr(agent, "_last_api_phase_times", None),
                 finish_reason=finish_reason,
                 message_count=len(api_messages),
                 response_model=getattr(response, "model", None),

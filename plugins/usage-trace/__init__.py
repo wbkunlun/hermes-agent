@@ -10,6 +10,10 @@ Appends one JSON line per event to ``$HERMES_HOME/usage-traces/<session_id>.json
 * ``tool_call``          — per tool call: name, duration, status/exit_code,
                            args/result under the capture mode
 * ``approval``           — per approval decision: choice, surface, command
+* ``compaction``         — committed history compaction (post_compaction hook):
+                           kind/trigger/recovered_tokens/messages_removed; also arms a
+                           per-session marker so the NEXT api_request row carries
+                           compacted/recovered_tokens (dsh-context alignment)
 * ``session_end``        — session finalize marker
 
 Turns are linked via ``turn_id`` + ``api_request_id`` (the local equivalent
@@ -81,6 +85,14 @@ _seen_lock = threading.Lock()
 _PRE_API_CACHE_MAX = 512
 _pre_api_cache: dict[str, dict[str, Any]] = {}
 _pre_api_lock = threading.Lock()
+
+# fork 2026-12-18 (DPMS 569368)：压缩 pending 标记（post_compaction hook 订阅侧写入，
+# 下一次 post_api_request 行消费 compacted/recovered_tokens 后清除）。key 是 session_id，
+# 值是 recovered_tokens 的 int，或 _COMPACTION_NO_RECOVERY 哨兵（= 压缩发生但回收量未知，
+# 仍写 compacted:true）——不能用 None 当「未知」，None 要留作「无 pending」的 pop 判别。
+_COMPACTION_NO_RECOVERY = object()
+_pending_compaction: dict[str, Any] = {}
+_pending_compaction_lock = threading.Lock()
 
 
 # ---------------------------------------------------------------------------
@@ -431,6 +443,9 @@ def _on_pre_api_request_inner(**kw: Any) -> None:
             else:
                 user_chars += n
     tool_def_chars = int(kw.get("tool_count") or 0) * _TOOL_DEF_CHARS_ESTIMATE
+    # fork 2026-12-18 (DPMS 569368)：core 侧引擎估算的 prompt 组成（§3 契约），原样缓存透传。
+    # core 已保证「三段任一不可测即 None」，这里不做二次加工。
+    _pb = kw.get("prompt_breakdown")
     with _pre_api_lock:
         _pre_api_cache[api_request_id] = {
             "approx_input_tokens": kw.get("approx_input_tokens") or 0,
@@ -441,6 +456,7 @@ def _on_pre_api_request_inner(**kw: Any) -> None:
             "assistant_chars": assistant_chars,
             "tool_result_chars": tool_chars,
             "tool_def_chars": tool_def_chars,
+            "prompt_breakdown": _pb if isinstance(_pb, dict) else None,
         }
         if len(_pre_api_cache) > _PRE_API_CACHE_MAX:
             # 有界：超限丢弃最旧一半（崩溃丢最旧无妨，写端本就 fire-and-forget）
@@ -479,6 +495,34 @@ def _on_post_api_request_inner(**kw: Any) -> None:
                 ev["ttft_ms"] = round(ttft, 1)
         except (TypeError, ValueError):
             pass
+    # fork 2026-12-18 (DPMS 569368)：流内分段耗时（reasoning/text/toolarg 毫秒，1 位小数）。
+    # phase_times 来自流式监控 diag（per-attempt）；段间空窗不计入任何段 →
+    # ttft + reasoning + text + toolarg ≤ duration_ms 恒成立。缺段不写键；
+    # 非流式 / anthropic / codex wire → phase_times 为 None → 三键全缺（合法降级形态）。
+    _pt = kw.get("phase_times")
+    if isinstance(_pt, dict) and _pt:
+        for _phase, _key in (
+            ("reasoning", "reasoning_ms"),
+            ("text", "text_ms"),
+            ("toolarg", "toolarg_ms"),
+        ):
+            _b = _pt.get(_phase)
+            if isinstance(_b, (list, tuple)) and len(_b) == 2:
+                try:
+                    _d = (float(_b[1]) - float(_b[0])) * 1000
+                    if _d >= 0:
+                        ev[_key] = round(_d, 1)
+                except (TypeError, ValueError):
+                    pass
+    # fork 2026-12-18 (DPMS 569368)：需求3 双轨②——本 session 上次压缩后的第一次请求
+    # 带精确压缩标记（消费端可去掉「相邻请求骤降>50%」启发式）；pop 一次性消费，
+    # recovered_tokens 为 None/0 时只写 compacted 不写 recovered。
+    with _pending_compaction_lock:
+        _rec = _pending_compaction.pop(link["session_id"], None)
+    if _rec is not None:
+        ev["compacted"] = True
+        if isinstance(_rec, int) and _rec:
+            ev["recovered_tokens"] = _rec
     if kw.get("context_length") is not None:
         ev["context_length"] = kw["context_length"]
     if kw.get("message_count"):
@@ -489,6 +533,11 @@ def _on_post_api_request_inner(**kw: Any) -> None:
         ev["approx_input_tokens"] = pre["approx_input_tokens"]
     if pre.get("tool_count"):
         ev["tool_count"] = pre["tool_count"]
+    # fork 2026-12-18 (DPMS 569368)：prompt_breakdown（system/tools/messages 三段引擎估算，
+    # core 侧算好下发）——与既有 input_estimates（≈ 语义）并列保留，消费端按需选用。
+    _pb = pre.get("prompt_breakdown")
+    if isinstance(_pb, dict) and _pb.get("system_tokens") is not None:
+        ev["prompt_breakdown"] = _pb
     # 组成估算（≈ 语义）：按各类字符数占比分摊 approx_input_tokens（dsh-context Token Stats 同款锚定法）。
     # 全为 0（无 pre 或空请求）时不写。input_estimates 是「输入侧」拆分；输出侧走 usage 精确键。
     _chars = {
@@ -635,6 +684,37 @@ def _on_session_finalize_inner(**kw: Any) -> None:
     _enqueue(ev)
 
 
+def _on_post_compaction_inner(**kw: Any) -> None:
+    """fork 2026-12-18 (DPMS 569368)：压缩事件双轨——① 独立 compaction 事件行（时间戳精确，
+    kind/trigger/recovered_tokens/messages_removed；仅 committed 压缩会 fire 本 hook，
+    aborted/failed/skipped 由 event_name 门控不产生假标记）；② per-session pending 标记，
+    下一次 post_api_request 行带 compacted/recovered_tokens（外部契约与需求文档一致，
+    消费端零改动）。session_id 由发布方传 live session（rotate 后也对上）。"""
+    session_id = str(kw.get("session_id") or "")
+    ev = _base("compaction", session_id=session_id)
+    ev["kind"] = str(kw.get("kind") or "")
+    ev["trigger"] = str(kw.get("reason") or "")
+    before, after = kw.get("before_tokens"), kw.get("after_tokens")
+    recovered = None
+    if isinstance(before, int) and not isinstance(before, bool) \
+            and isinstance(after, int) and not isinstance(after, bool):
+        recovered = max(0, before - after)
+        ev["recovered_tokens"] = recovered
+    _messages_removed = kw.get("messages_removed")
+    if isinstance(_messages_removed, int) and not isinstance(_messages_removed, bool):
+        ev["messages_removed"] = _messages_removed
+    _ensure_worker()
+    _enqueue(ev)
+    if session_id:
+        with _pending_compaction_lock:
+            _pending_compaction[session_id] = (
+                recovered if recovered is not None else _COMPACTION_NO_RECOVERY
+            )
+            if len(_pending_compaction) > _PRE_API_CACHE_MAX:
+                for k in list(_pending_compaction)[: _PRE_API_CACHE_MAX // 2]:
+                    _pending_compaction.pop(k, None)
+
+
 _on_pre_api_request = _guard(_on_pre_api_request_inner)
 _on_post_api_request = _guard(_on_post_api_request_inner)
 _on_api_request_error = _guard(_on_api_request_error_inner)
@@ -642,6 +722,7 @@ _on_pre_llm_call = _guard(_on_pre_llm_call_inner)
 _on_post_tool_call = _guard(_on_post_tool_call_inner)
 _on_post_approval_response = _guard(_on_post_approval_response_inner)
 _on_session_finalize = _guard(_on_session_finalize_inner)
+_on_post_compaction = _guard(_on_post_compaction_inner)
 
 
 def register(ctx) -> None:
@@ -656,3 +737,6 @@ def register(ctx) -> None:
     ctx.register_hook("post_approval_response", _on_post_approval_response)
     ctx.register_hook("on_session_finalize", _on_session_finalize)
     ctx.register_hook("on_session_end", _on_session_finalize)
+    # fork 2026-12-18 (DPMS 569368)：压缩精确事件（hook 已在 compaction_events 接线，
+    # 仅 committed 改写 fire；本插件是首个订阅者）。
+    ctx.register_hook("post_compaction", _on_post_compaction)

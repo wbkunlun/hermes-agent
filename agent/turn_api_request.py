@@ -67,6 +67,7 @@ def _fire_pre_api_request_hook(
 ) -> None:
     from agent.auxiliary_hooks import begin_loop_aux_attempt
     from agent.conversation_loop import _system_prompt_for_hooks
+    from agent.api_request_hooks import prompt_breakdown_for_hook
 
     if begin_loop_aux_attempt(agent, api_kwargs, api_request_id):
         return  # a plugin session fork: auxiliary work, never a turn request
@@ -82,6 +83,7 @@ def _fire_pre_api_request_hook(
             # ``request_messages``/``conversation_history`` are raw langfuse passthroughs.
             # Anthropic (``system``) and Responses/Codex (``instructions``) move the system
             # prompt out of messages; pass it for observability.
+            system_prompt_for_obs = _system_prompt_for_hooks(api_kwargs, request_messages)
             _invoke_hook(
                 "pre_api_request",
                 task_id=effective_task_id,
@@ -98,7 +100,13 @@ def _fire_pre_api_request_hook(
                 api_call_count=api_call_count,
                 retry_count=retry_count,
                 request_messages=list(request_messages) if isinstance(request_messages, list) else [],
-                system_prompt=_system_prompt_for_hooks(api_kwargs, request_messages),
+                system_prompt=system_prompt_for_obs,
+                # fork 2026-12-18 (DPMS 569368): engine-estimated system/tools/messages
+                # token split for the usage-trace plugin (prompt_breakdown contract);
+                # computed core-side (estimators are not in plugin_api.json).
+                prompt_breakdown=prompt_breakdown_for_hook(
+                    system_prompt_for_obs, request_messages, api_kwargs.get("tools")
+                ),
                 message_count=len(api_messages),
                 tool_count=len(agent.tools or []),
                 approx_input_tokens=approx_tokens,
@@ -127,6 +135,8 @@ def build_request_payload(
     agent._reset_stream_delivery_tracking()
     # Per-attempt first-chunk timestamp so a stale value never leaks into post_api_request.
     agent._last_api_first_chunk_at = None
+    # fork 2026-12-18 (DPMS 569368): per-attempt phase bounds reset for the same reason.
+    agent._last_api_phase_times = None
     # api_messages was built for the primary; a fallback (DeepSeek / Kimi / MiMo) may
     # require reasoning_content — re-apply the echo-back pad (idempotent) and re-render
     # the prompt-cache decoration for the current provider.

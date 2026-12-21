@@ -2932,6 +2932,9 @@ class _StreamingCall(StreamingWaitMonitor):
         return False
 
     def _call_chat_completions(self, stream_attempt_id: int):
+        # fork 2026-12-18 (DPMS 569368): per-attempt phase timing stamps (reasoning/text/
+        # toolarg) for the usage-trace plugin; local import matches the file's diag seams.
+        from agent.stream_diag import stamp_stream_phase
         """Stream a chat completions response."""
         import httpx as _httpx
         base_timeout, read_timeout, conn_cap = self._stream_timeouts()
@@ -3068,6 +3071,10 @@ class _StreamingCall(StreamingWaitMonitor):
                 detail_display_parts.append(detail_text)
             display_reasoning = detail_text or reasoning_text
             if display_reasoning:
+                # fork 2026-12-18 (DPMS 569368): phase timing — delta arrival, not emit
+                # time (routing/buffering can delay the emit; arrival is what the provider
+                # spent generating).
+                stamp_stream_phase(_diag, "reasoning", self.last_chunk_time["t"])
                 self._emit_reasoning(display_reasoning)
                 if reasoning_watch.feed(reasoning_text) or detail_watch.feed(detail_text):
                     runaway = "reasoning"
@@ -3084,6 +3091,9 @@ class _StreamingCall(StreamingWaitMonitor):
             # buffered until it can be judged.
             delta_content = flatten_message_text(getattr(delta, "content", None), sep="")
             if delta_content:
+                # fork 2026-12-18 (DPMS 569368): text phase — stamped at arrival, before
+                # any SSE-echo buffering can defer the emit (see reasoning stamp above).
+                stamp_stream_phase(_diag, "text", self.last_chunk_time["t"])
                 content_parts.append(delta_content)
                 if content_watch.feed(delta_content):
                     runaway = "content"
@@ -3104,6 +3114,9 @@ class _StreamingCall(StreamingWaitMonitor):
 
             delta_tool_calls = getattr(delta, "tool_calls", None)
             if delta_tool_calls:
+                # fork 2026-12-18 (DPMS 569368): toolarg phase — per chunk with argument
+                # deltas, not _emit_tool_started (that fires once per tool).
+                stamp_stream_phase(_diag, "toolarg", self.last_chunk_time["t"])
                 _flush_pending_stream_text()
                 for tc_delta in delta_tool_calls:
                     name = tool_calls.feed(tc_delta)
@@ -3887,6 +3900,10 @@ class _StreamingCall(StreamingWaitMonitor):
         # Propagate first-chunk timing for the ``post_api_request`` hook.
         if isinstance(self.clients.diag, dict) and self.clients.diag.get("first_chunk_at"):
             self.agent._last_api_first_chunk_at = float(self.clients.diag["first_chunk_at"])
+        # fork 2026-12-18 (DPMS 569368): propagate phase bounds alongside first_chunk_at —
+        # skipped on the partial-stub early return above, exactly like first_chunk_at.
+        if isinstance(self.clients.diag, dict) and self.clients.diag.get("phases"):
+            self.agent._last_api_phase_times = dict(self.clients.diag["phases"])
         return response
 
 

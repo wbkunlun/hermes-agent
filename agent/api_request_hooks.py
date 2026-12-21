@@ -196,3 +196,47 @@ class ApiRequestHooksMixin:
                 error={"type": error_type, "message": error_message},
                 request=self._api_request_payload_for_hook(api_kwargs),
             )
+
+
+# fork 2026-12-18 (DPMS 569368): engine-estimate the prompt composition for observability
+# hooks (dsh-context Token Stats alignment). Computed core-side — the estimator lives in
+# agent.model_metadata, which is NOT in plugin_api.json, so plugins must not import it;
+# the hook payload carries the finished numbers instead. Same estimator family the
+# /context display uses (agent/context_breakdown.py), so the split agrees with that view.
+# approx_input_tokens (turn_request_assembly) covers messages ONLY — never tools — so the
+# input contract is: system + messages ≈ approx_input_tokens; the sum of all three ≈
+# approx_input_tokens + tools_tokens. The original requirement's "sum ≈ approx" was
+# mathematically impossible and was corrected in the design (docs/superpowers/specs/
+# 2026-12-18-hermes-trace-enhancement-design.md §0/§3.4).
+def prompt_breakdown_for_hook(system_prompt: Any, request_messages: Any, tools: Any) -> Optional[dict]:
+    """Engine-estimate {system_tokens, tools_tokens, messages_tokens} for pre_api_request.
+
+    messages skips role=="system" rows (chat_completions carries the system prompt in
+    messages[0]; skipping avoids double counting against system_tokens — other api_modes
+    have no system row, so the rule is uniform). Returns None unless all three are
+    measurable (>0); never raises (observability must not break the request path).
+    """
+    try:
+        from agent.model_metadata import estimate_tokens_rough, estimate_messages_tokens_rough
+
+        sys_text = system_prompt if isinstance(system_prompt, str) else None
+        if sys_text is None and system_prompt is not None:
+            sys_text = json.dumps(system_prompt, ensure_ascii=False, default=str)
+        system_tokens = estimate_tokens_rough(sys_text) if sys_text else 0
+        tools_tokens = (
+            estimate_tokens_rough(json.dumps(tools, ensure_ascii=False, default=str)) if tools else 0
+        )
+        msgs = [
+            m for m in request_messages
+            if isinstance(m, dict) and m.get("role") != "system"
+        ] if isinstance(request_messages, list) else []
+        messages_tokens = estimate_messages_tokens_rough(msgs)
+        if system_tokens > 0 and tools_tokens > 0 and messages_tokens > 0:
+            return {
+                "system_tokens": system_tokens,
+                "tools_tokens": tools_tokens,
+                "messages_tokens": messages_tokens,
+            }
+    except Exception:
+        return None
+    return None
