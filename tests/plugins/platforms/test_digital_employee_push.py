@@ -202,6 +202,23 @@ def test_yaml_env_spec_carries_underscored_push_channel_flag_row():
     assert ("pushChannelFlag", "DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG", "str") in YAML_ENV_SPEC
 
 
+def test_yaml_env_spec_carries_underscored_push_url_and_key_id_rows():
+    """DPMS 569964 现场：pushUrl/pushKeyId 同雷——生产 env 配了带下划线的文档名，
+    通用生成器的 PUSHURL/PUSHKEYID 对不上 → push_enabled False → 超时回复全丢。"""
+    assert ("pushUrl", "DIGITAL_EMPLOYEE_PUSH_URL", "str") in YAML_ENV_SPEC
+    assert ("pushKeyId", "DIGITAL_EMPLOYEE_PUSH_KEY_ID", "str") in YAML_ENV_SPEC
+
+
+def test_load_config_reads_underscored_push_env_over_broken_extra(monkeypatch):
+    """现场形态回归：extra 是装配键段的空占位，env 带下划线文档名有真实值——env 必须命中。"""
+    monkeypatch.setenv("DIGITAL_EMPLOYEE_PUSH_URL", "http://9.41.1.7:1377/pros-chatbot/third/virtualSendMsgPlus")
+    monkeypatch.setenv("DIGITAL_EMPLOYEE_PUSH_KEY_ID", "37152254c50db6ac5374daff140bab87")
+    cfg = load_config({"pushUrl": "", "pushKeyId": ""})  # 装配键段的空占位不得挡住 env
+    assert cfg.push_url == "http://9.41.1.7:1377/pros-chatbot/third/virtualSendMsgPlus"
+    assert cfg.push_key_id == "37152254c50db6ac5374daff140bab87"
+    assert cfg.push_enabled is True
+
+
 @pytest.mark.asyncio
 async def test_empty_at_list_is_sent_as_empty_array():
     """参考脚本对无 @ 的群消息也传 ``[]``，接口按此契约。"""

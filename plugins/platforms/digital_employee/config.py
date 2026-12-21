@@ -108,8 +108,12 @@ def load_config(extra: Optional[dict] = None) -> DigitalEmployeeConfig:
         webhook_path=_normalize_path(str(read("webhookPath", DEFAULT_WEBHOOK_PATH) or DEFAULT_WEBHOOK_PATH)),
         response_timeout=_as_float(read("responseTimeout", DEFAULT_RESPONSE_TIMEOUT), DEFAULT_RESPONSE_TIMEOUT),
         timeout_notice=str(read("timeoutNotice", DEFAULT_TIMEOUT_NOTICE) or DEFAULT_TIMEOUT_NOTICE),
-        push_url=str(read("pushUrl", "") or "").strip(),
-        push_key_id=str(read("pushKeyId", "") or "").strip(),
+        push_url=str(extra_or_secret(extra, "pushUrl", _env("PUSH_URL"), "") or "").strip(),
+        push_key_id=str(extra_or_secret(extra, "pushKeyId", _env("PUSH_KEY_ID"), "") or "").strip(),
+        # pushUrl/pushKeyId 与 pushChannelFlag 同雷（DPMS 569964 现场）：env 名带下划线
+        # （DIGITAL_EMPLOYEE_PUSH_URL / DIGITAL_EMPLOYEE_PUSH_KEY_ID），通用 read() 生成的
+        # PUSHURL/PUSHKEYID 对不上文档名——生产 env 配了真实推送地址，运行时却读到空，
+        # push_enabled=False → 超时回复全丢。与 pushChannelFlag 一样显式传文档 env 名。
         # pushChannelFlag 不走通用 read()：env 名带下划线（DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG），
         # key.upper() 只能生成 PUSHCHANNELFLAG，对不上文档名；且 blank_is_unset=False——
         # 显式配置空串是"不发 channelFlag"的清除语义（照 allowed_channels 先例），不是未设置。
@@ -135,8 +139,9 @@ def _normalize_path(path: str) -> str:
 
 
 # ``config.yaml`` 键 → env 名（``apply_yaml_bridge``；env 优先于 YAML）。
-# pushChannelFlag 单列在生成器之外：它的 env 名带下划线（DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG），
-# ``_env(key.upper())`` 生成的 PUSHCHANNELFLAG 对不上文档名。
+# pushChannelFlag/pushUrl/pushKeyId 单列在生成器之外：它们的 env 名带下划线
+# （DIGITAL_EMPLOYEE_PUSH_CHANNEL_FLAG / DIGITAL_EMPLOYEE_PUSH_URL / DIGITAL_EMPLOYEE_PUSH_KEY_ID），
+# ``_env(key.upper())`` 生成的 PUSHCHANNELFLAG/PUSHURL/PUSHKEYID 对不上文档名。
 YAML_ENV_SPEC = tuple(
     (key, _env(key.upper()), "str")
     for key in (
@@ -147,10 +152,12 @@ YAML_ENV_SPEC = tuple(
         "webhookPath",
         "responseTimeout",
         "timeoutNotice",
-        "pushUrl",
-        "pushKeyId",
         "textChunkLimit",
         "requireMention",
         "allowedUsers",
     )
-) + (("pushChannelFlag", _env("PUSH_CHANNEL_FLAG"), "str"),)
+) + (
+    ("pushChannelFlag", _env("PUSH_CHANNEL_FLAG"), "str"),
+    ("pushUrl", _env("PUSH_URL"), "str"),
+    ("pushKeyId", _env("PUSH_KEY_ID"), "str"),
+)
