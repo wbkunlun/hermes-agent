@@ -132,7 +132,12 @@ class WeChatPushClient:
             missing = [n for n, v in (("pushUrl", self._url), ("pushKeyId", self._key_id)) if not v]
             return PushResult(ok=False, error="push disabled" + (f" (missing {', '.join(missing)})" if missing else "")), False
         owns = self._client is None
-        client = self._client or httpx.AsyncClient(timeout=self._timeout, follow_redirects=True)
+        client = self._client or httpx.AsyncClient(
+            timeout=self._timeout, follow_redirects=True,
+            # 推送目标内网企微 API：env 代理（Squid）拦内网 IP → 403（DPMS 569964 现场
+            # 2026-12-21），与 wecom 的代理 opt-out 同理——直连，不读代理 env。
+            trust_env=False,
+        )
         try:
             resp = await client.post(self._url, json=payload, headers=self._headers())
         except (httpx.HTTPError, OSError) as exc:

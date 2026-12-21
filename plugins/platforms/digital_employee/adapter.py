@@ -168,7 +168,7 @@ class DigitalEmployeeAdapter(BasePlatformAdapter):
             )
             return False
         try:
-            self._client = httpx.AsyncClient(timeout=30.0, follow_redirects=True)
+            self._client = httpx.AsyncClient(timeout=30.0, follow_redirects=True, trust_env=False)
             self._app = web.Application(client_max_size=8 * 1024 * 1024)
             self._app.router.add_get("/health", self._handle_health)
             self._app.router.add_post(self.settings.webhook_path, self._handle_chat)
