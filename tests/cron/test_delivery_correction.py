@@ -147,6 +147,7 @@ def _target(job):
         transport=None, runtime_adapter=None, loop=None, notify_delivery=True,
         origin={}, origin_target=False, origin_user_id=None, is_dm_target=False,
         is_relay=False,
+        run_session_id=None,  # fork 批次 90a855544c1 后 _live_route_metadata 读此属性（fixture 补账）
         mirror_text="", mirror_this_target=False, in_channel_surface=False,
         inchannel_continuable=False, opened_thread_id=None,
     )

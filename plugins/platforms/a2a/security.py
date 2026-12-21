@@ -18,6 +18,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Optional
+from agent.context_references import inert_references
 from agent.proxy_bypass import is_loopback_host
 from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret
 from gateway.platforms._shared import loopback_peer_uid
@@ -235,8 +236,9 @@ def filter_inbound(text: str) -> str:
 
 def wrap_inbound(peer: str, text: str) -> str:
     """Filter + frame inbound task text. EVERY message is framed — including "/..." text:
-    remote peers must never reach the gateway's operator slash commands."""
-    return PRIVACY_PREFIX.format(peer=peer or "unknown") + filter_inbound((text or "").strip())
+    remote peers must never reach the gateway's operator slash commands. Their ``@`` references
+    stay literal for the same reason: expanding one reads this host's files, git or URLs."""
+    return PRIVACY_PREFIX.format(peer=peer or "unknown") + inert_references(filter_inbound((text or "").strip()))
 
 
 # 平台调用方身份声明（A2A 用户识别延伸）：平台在正文首行声明管理台用户，第二行附
