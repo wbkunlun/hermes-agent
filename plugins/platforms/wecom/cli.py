@@ -68,7 +68,7 @@ def subprocess_env() -> dict[str, str]:
         pass
     return {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", "/tmp"),
+        "HOME": os.environ.get("HOME") or "/opt/hermes",
         "WECOM_CLI_CONFIG_DIR": str(config_dir()),
     }
 

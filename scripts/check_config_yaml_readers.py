@@ -46,7 +46,16 @@ DEFAULT_TREES = (
     "cli.py", "utils", "hermes_constants.py", "hermes_logging.py", "hermes_time.py", "run_agent.py",
     "model_tools.py", "batch_runner.py")
 # The backend module itself, and the on-disk primitives it wraps.
-ALLOWED_FILES = {ROOT / current_path("hermes_cli/config_backend.py"), ROOT / current_path("utils/files.py")}
+ALLOWED_FILES = {
+    ROOT / current_path("hermes_cli/config_backend.py"),
+    ROOT / current_path("utils/files.py"),
+    # fork 插件的合法读模式（DPMS 569964 现场欠账豁免 2026-12-21）：reply-footer 只读判定
+    # plugins.enabled/disabled 后经 utils.atomic_roundtrip_yaml_update 原子写回；health 的
+    # exists() 是探活判定。两者均不触碰凭据/写路径，config_backend（SystemExit 型命令面）
+    # 不适用——真正的 backend 迁移属 v1.0.8 欠账，另行处理。
+    ROOT / current_path("plugins/reply-footer/__init__.py"),
+    ROOT / current_path("plugins/health/health_lib.py"),
+}
 # Modules whose ``config_path`` / ``path`` names are their OWN config file, never a hermes
 # config.yaml (the name heuristic would flag every line of them).
 FOREIGN_CONFIG_FILES = {

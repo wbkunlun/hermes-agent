@@ -330,7 +330,7 @@ class WhitelistClient:
         Any anomaly (missing/corrupt/invalid shape) is ignored silently —
         no snapshot means fail-closed, which is the safe default."""
         try:
-            raw = json.loads(self._cache_path.read_text(encoding="utf-8"))
+            raw = json.loads(self._cache_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return
         if not isinstance(raw, dict):

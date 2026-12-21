@@ -264,7 +264,7 @@ Credentials are member-scoped and land encrypted under `$HERMES_HOME/wecom-cli/`
 
 ```bash
 # 1. Authorize (QR code is exported as a PNG inside the container; fetch & scan):
-docker exec -it <gateway> wecom-cli auth init --output-qrcode /tmp/wecom-qr.png
+docker exec -it <gateway> wecom-cli auth init --output-qrcode /tmp/wecom-qr.png   # no-tmp: ok — 用户侧文档示例，/tmp 属容器外用户操作路径
 docker cp <gateway>:/tmp/wecom-qr.png .   # open and scan with WeCom mobile
 
 # 2. Verify:

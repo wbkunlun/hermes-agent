@@ -84,7 +84,7 @@ class WeComInboundDedupMixin:
         text, _reply_text = self._extract_text(body)
         if not text:
             return None
-        digest = hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:16]
+        digest = hashlib.sha1(text.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:16]
         return f"content:{sender_id}|{chat_id}|{body.get('msgtype') or ''}|{digest}"
 
     def _remember_content_key(self, msg_id: str, content_key: str) -> None:

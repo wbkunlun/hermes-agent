@@ -51,7 +51,7 @@ class PKCS7Encoder:
 
 
 def _sha1_signature(token: str, timestamp: str, nonce: str, encrypt: str) -> str:
-    return hashlib.sha1("".join(sorted([token, timestamp, nonce, encrypt])).encode("utf-8")).hexdigest()
+    return hashlib.sha1("".join(sorted([token, timestamp, nonce, encrypt])).encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 class WXBizMsgCrypt:

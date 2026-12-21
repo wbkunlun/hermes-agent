@@ -497,7 +497,7 @@ class WeComAdapter(WeComStreamMixin, WeComMediaMixin, ChatSendQueueMixin, Learne
     def _unpublish_rendezvous(path) -> None:
         """Remove the rendezvous file only while it still describes THIS process."""
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = json.loads(path.read_text(encoding="utf-8-sig"))
         except Exception:
             return
         if not isinstance(doc, dict) or doc.get("pid") != os.getpid():

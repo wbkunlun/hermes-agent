@@ -57,7 +57,7 @@ def read_rendezvous(bot_id: Optional[str] = None) -> Optional[dict]:
     rendezvous file is MACHINE-scoped, so a second gateway (another bot) can own it —
     a file published for another bot is not ours to use."""
     try:
-        doc = json.loads(rendezvous_path().read_text(encoding="utf-8"))
+        doc = json.loads(rendezvous_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     if not (isinstance(doc, dict) and doc.get("port") and doc.get("secret")):

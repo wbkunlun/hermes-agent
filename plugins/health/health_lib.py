@@ -330,7 +330,7 @@ def probe_loop(home: Path, *, now_epoch: Optional[float] = None,
     'stuck' case this endpoint exists to report while it still can."""
     now = time.time() if now_epoch is None else now_epoch
     try:
-        raw = json.loads((Path(home) / "state" / "gateway.heartbeat").read_text(encoding="utf-8"))
+        raw = json.loads((Path(home) / "state" / "gateway.heartbeat").read_text(encoding="utf-8-sig"))
         if not isinstance(raw, dict):
             raise ValueError("not an object")
         ts = _iso_to_epoch(raw.get("updated_at"))

@@ -325,7 +325,7 @@ class TestMessageFamilyGuard:
     the gateway, the in-flight group reply parked, the bot went silent)."""
 
     def _patch_live_adapter(self, monkeypatch, adapter):
-        import gateway.outbound.senders as senders
+        from gateway.outbound import senders
 
         monkeypatch.setattr(senders, "_live_adapter", lambda platform, chat_id=None, thread_id=None: (object(), adapter))
 
@@ -356,7 +356,7 @@ class TestMessageFamilyGuard:
 
         from plugins.platforms.wecom import tools as wecom_tools
 
-        import gateway.outbound.senders as senders
+        from gateway.outbound import senders
         monkeypatch.setattr(senders, "_live_adapter", lambda platform, chat_id=None, thread_id=None: (None, None))
         monkeypatch.setattr(wecom_tools, "run_cli", lambda *a, **k: (_ for _ in ()).throw(
             AssertionError("refusal path must not shell out")))

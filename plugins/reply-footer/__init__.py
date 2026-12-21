@@ -98,7 +98,7 @@ def _load_config() -> dict[str, Any]:
                 return _cfg_cache[2]
         cfg = dict(_CONFIG_DEFAULTS)
         try:
-            raw = json.loads(_CONFIG_PATH.read_text(encoding="utf-8"))
+            raw = json.loads(_CONFIG_PATH.read_text(encoding="utf-8-sig"))
             if isinstance(raw, dict):
                 cfg.update(raw)
         except (OSError, ValueError) as exc:
@@ -308,7 +308,7 @@ def _maybe_disable_reply_badge(cfg: dict[str, Any]) -> None:
         disabled = []
         if config_yaml.is_file():
             from ruamel.yaml import YAML
-            with open(config_yaml, encoding="utf-8") as f:
+            with open(config_yaml, encoding="utf-8-sig") as f:  # health: allow config-readers -- 只读判定 plugins.enabled/disabled 后经 atomic_roundtrip_yaml_update 原子写回
                 data = YAML(typ="safe").load(f) or {}
             plugins = data.get("plugins", {}) if isinstance(data, dict) else {}
             enabled = plugins.get("enabled")
