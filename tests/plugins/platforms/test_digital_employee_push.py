@@ -414,3 +414,38 @@ async def test_disabled_client_never_calls_network():
     result = await client.send_group(group_name="g", content="x")
     assert result.ok is False
     assert "disabled" in result.error
+
+
+# ── 报错日志契约：请求平台侧（virtualSendMsg）失败时，日志必须带完整请求路径与参数 ──
+# 用户拍板（2026-12-24）：此前只把 error 文本上抛，url/payload 不落日志，平台侧对不上请求。
+
+
+@pytest.mark.asyncio
+async def test_http_failure_logs_url_and_params_with_keyid_redacted(caplog):
+    import logging
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="boom")
+
+    with caplog.at_level(logging.ERROR, logger="plugins.platforms.digital_employee.push"):
+        result = await _client(handler).send_group(group_name="运维群", content="hello", at_users="a,b")
+    assert result.ok is False
+    assert "http://push.example/api" in caplog.text
+    assert "运维群" in caplog.text
+    assert "hello" in caplog.text
+    assert "KID" not in caplog.text  # keyId 是凭据，日志必须脱敏
+
+
+@pytest.mark.asyncio
+async def test_business_code_failure_logs_url_and_params_with_keyid_redacted(caplog):
+    import logging
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"code": "3", "message": "参数缺失", "result": None})
+
+    with caplog.at_level(logging.ERROR, logger="plugins.platforms.digital_employee.push"):
+        result = await _client(handler).send_private(user_name="zhangsan", content="hi")
+    assert result.ok is False
+    assert "http://push.example/api" in caplog.text
+    assert "zhangsan" in caplog.text
+    assert "KID" not in caplog.text

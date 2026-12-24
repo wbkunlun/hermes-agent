@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 import httpx
 import pytest
@@ -339,5 +340,67 @@ async def test_inbound_attachment_is_answered_with_a_note():
         body = dict(BODY, query_info=[{"message_id": "m9", "type": "image", "content": "dep/a.jpg"}])
         assert (await client.post("/chat", json=body)).status == 200
         assert "无法读取附件" in h.seen_events[0].text
+    finally:
+        await client.close()
+
+
+# ── 报错日志契约：响应 Dify 侧出错时，日志必须带完整请求路径与参数 ──
+# 用户拍板（2026-12-24）：此前 400/500 只回错误码、参数被吞，排障时对不上平台侧请求。
+# 错误路径整 body 落日志是有意为之；INFO 路径维持 HX017（正文只记长度）。
+
+
+@pytest.mark.asyncio
+async def test_invalid_json_body_is_logged_with_path_and_body(caplog):
+    h = _Harness()
+    h.install()
+    client = h.client()
+    await client.start_server()
+    try:
+        with caplog.at_level(logging.ERROR):
+            resp = await client.post(
+                "/chat", data=b"not-json{", headers={"Content-Type": "application/json"}
+            )
+        assert resp.status == 400
+        assert "/chat" in caplog.text
+        assert "not-json{" in caplog.text
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_rejected_inbound_logs_the_request_path_and_full_params(caplog):
+    h = _Harness()
+    h.install()
+    client = h.client()
+    await client.start_server()
+    try:
+        body = dict(BODY)
+        body.pop("conversation_id")
+        with caplog.at_level(logging.ERROR):
+            assert (await client.post("/chat", json=body)).status == 400
+        assert "/chat" in caplog.text
+        assert "vivian" in caplog.text
+        assert "你好" in caplog.text
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_failure_logs_the_request_path_and_full_params(caplog):
+    async def boom(inbound):
+        raise RuntimeError("agent exploded")
+
+    h = _Harness()
+    # handle_message 内部由 core 的后台 task 兜异常（core 不可动）；插件自己的
+    # dispatch 前置步骤抛错才会进 _dispatch_and_wait 的 500 分支——打桩 _media_note。
+    h.adapter._media_note = boom
+    client = h.client()
+    await client.start_server()
+    try:
+        with caplog.at_level(logging.ERROR):
+            assert (await client.post("/chat", json=BODY)).status == 500
+        assert "/chat" in caplog.text
+        assert "conv-1" in caplog.text
+        assert "你好" in caplog.text
     finally:
         await client.close()

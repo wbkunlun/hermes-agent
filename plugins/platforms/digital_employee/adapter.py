@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import logging
 import os
 import time
@@ -63,6 +64,19 @@ logger = logging.getLogger(__name__)
 
 DEDUP_TTL_SECONDS = 300
 DEDUP_MAX_SIZE = 20000
+
+
+def _body_repr(body: Any) -> str:
+    """完整请求参数落日志用：JSON 化（保中文可读），序列化失败退 repr。
+
+    用户拍板（2026-12-24）：响应/请求 Dify 侧出错时，日志要带完整请求路径和参数，
+    否则排障对不上平台侧请求。仅错误路径整 body 落日志；INFO 路径维持 HX017
+    （正文只记长度）。
+    """
+    try:
+        return json.dumps(body, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return repr(body)
 
 # 纯附件轮（没有正文 send()）的兜底延迟：等网关把附件的 send_document 送完。
 
@@ -257,14 +271,25 @@ class DigitalEmployeeAdapter(BasePlatformAdapter):
             logger.warning("[%s] rejected unauthorized request from %s", self.name, request.remote)
             return web.json_response({"error": "unauthorized"}, status=401)
         try:
-            body = await request.json()
+            raw = await request.text()
+            body = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
             # aiohttp 对非法 JSON 抛 JSONDecodeError（ValueError 子类），
             # 对非 UTF-8 正文抛 UnicodeDecodeError；两者都是 400。
+            # 非法 body 原样落日志（截到 8MiB 上限之内原样）：平台侧模板配错时
+            # 靠它对请求，此前只回 400 什么都不留（用户拍板 2026-12-24）。
+            logger.error(
+                "[%s] dify request invalid JSON on %s from %s; body=%s",
+                self.name, request.path, request.remote, raw,
+            )
             return web.json_response({"error": "invalid json"}, status=400)
 
         inbound = parse_inbound(body, trace_id=request.headers.get("X-Trace-Id", ""))
         if inbound is None:
+            logger.error(
+                "[%s] dify request rejected (missing conversation_id) on %s; body=%s",
+                self.name, request.path, _body_repr(body),
+            )
             return web.json_response({"error": "conversation_id is required"}, status=400)
 
         logger.info("[%s] inbound %s", self.name, inbound.log_fields())
@@ -274,14 +299,14 @@ class DigitalEmployeeAdapter(BasePlatformAdapter):
         existing = self._pending.get(key)
         if existing is not None and not existing.timed_out:
             logger.info("[%s] joining in-flight turn for %s", self.name, key)
-            return await self._await_and_respond(existing)
+            return await self._await_and_respond(existing, request.path)
 
         if not self._dedup.add_if_new(inbound.dedup_key()):
             logger.info("[%s] duplicate delivery (%s) — processing it again", self.name, key)
 
-        return await self._dispatch_and_wait(inbound, key)
+        return await self._dispatch_and_wait(inbound, key, request.path)
 
-    async def _dispatch_and_wait(self, inbound: InboundMessage, key: str) -> web.Response:
+    async def _dispatch_and_wait(self, inbound: InboundMessage, key: str, path: str) -> web.Response:
         pending = _PendingReply(key=key, conversation_id=inbound.conversation_id, created_at=time.time())
         pending.inbound = inbound
         pending.future = asyncio.get_running_loop().create_future()
@@ -291,13 +316,16 @@ class DigitalEmployeeAdapter(BasePlatformAdapter):
         try:
             await self._dispatch_inbound(inbound)
         except Exception:
-            logger.exception("[%s] failed to dispatch inbound", self.name)
+            logger.exception(
+                "[%s] failed to dispatch inbound (path=%s); body=%s",
+                self.name, path, _body_repr(inbound.raw),
+            )
             self._pending.pop(key, None)
             return web.json_response({"error": "internal error dispatching message"}, status=500)
 
-        return await self._await_and_respond(pending)
+        return await self._await_and_respond(pending, path)
 
-    async def _await_and_respond(self, pending: _PendingReply) -> web.Response:
+    async def _await_and_respond(self, pending: _PendingReply, path: str = "") -> web.Response:
         """等 agent 结果；超时回提示语并把会话标记为"交给主动推送"。"""
         try:
             payload = await asyncio.wait_for(
@@ -319,7 +347,11 @@ class DigitalEmployeeAdapter(BasePlatformAdapter):
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("[%s] waiting for agent result failed", self.name)
+            body = getattr(pending.inbound, "raw", None)
+            logger.exception(
+                "[%s] waiting for agent result failed (path=%s); body=%s",
+                self.name, path, _body_repr(body) if body is not None else "",
+            )
             return web.json_response({"error": "internal error"}, status=500)
         finally:
             # 槽位生命周期到此为止：此后的迟到结果一律走主动推送。
@@ -430,7 +462,10 @@ class DigitalEmployeeAdapter(BasePlatformAdapter):
             logger.info("[%s] delivered delayed reply via push (conversation=%s)", self.name, chat_id)
             # 平台响应 result 是消息 id；缺失时回退本地时间戳形态
             return SendResult(success=True, message_id=result.message_id or f"push-{int(time.time() * 1000)}")
-        logger.error("[%s] push delivery failed for %s: %s", self.name, chat_id, result.describe())
+        logger.error(
+            "[%s] push delivery failed for %s via %s: %s",
+            self.name, chat_id, self.settings.push_url, result.describe(),
+        )
         return SendResult(success=False, error=result.describe())
 
     # ── 媒体（暂不支持） ──────────────────────────────────────

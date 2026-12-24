@@ -63,6 +63,14 @@ def _at_list(at_users: str) -> list[str]:
     return [u.strip() for u in str(at_users or "").split(",") if u.strip()]
 
 
+def _redacted_payload(payload: dict) -> dict:
+    """日志用 payload 视图：``keyId`` 是凭据，脱敏；其余字段原样（排障要对参数）。"""
+    redacted = dict(payload)
+    if redacted.get("keyId"):
+        redacted["keyId"] = "***"
+    return redacted
+
+
 def _split_content(content: str) -> list[str]:
     """按文档 20000 上限切分；切不开（网关缺位）退化为硬切，保住不超限的契约。"""
     from plugins.platforms.digital_employee.outbound import split_text
@@ -125,9 +133,20 @@ class WeChatPushClient:
         # 文档接口规范：Header 需带 Authorization；平台侧确认放裸 keyId（无 Bearer 前缀）。
         return {"Authorization": self._key_id}
 
+    def _log_failure(self, payload: dict, reason: str) -> None:
+        """失败现场落 ERROR 日志：完整请求路径 + 参数（keyId 脱敏）。
+
+        用户拍板（2026-12-24）：此前失败只把 error 文本上抛，url/payload 不落日志，
+        平台侧排障对不上我们到底发了什么。
+        """
+        logger.error(
+            "digital_employee push failed: url=%s payload=%s (%s)",
+            self._url, _redacted_payload(payload), reason,
+        )
+
     async def _post_once(self, payload: dict) -> tuple[PushResult, bool]:
         """发一次请求；返回 ``(结果, 是否可重试)``。失败不向上抛（迟到答复的推送
-        不能把异常带进 turn 收尾路径）。"""
+        不能把异常带进 turn 收尾路径），但失败现场必须落日志（见 ``_log_failure``）。"""
         if not self.enabled:
             missing = [n for n, v in (("pushUrl", self._url), ("pushKeyId", self._key_id)) if not v]
             return PushResult(ok=False, error="push disabled" + (f" (missing {', '.join(missing)})" if missing else "")), False
@@ -141,20 +160,25 @@ class WeChatPushClient:
         try:
             resp = await client.post(self._url, json=payload, headers=self._headers())
         except (httpx.HTTPError, OSError) as exc:
+            self._log_failure(payload, f"request error: {exc}")
             return PushResult(ok=False, error=f"push request failed: {exc}"), True
         finally:
             if owns:
                 await client.aclose()
         if resp.status_code >= 500:
+            self._log_failure(payload, f"HTTP {resp.status_code}: {resp.text[:200]}")
             return PushResult(ok=False, error=f"push HTTP {resp.status_code}: {resp.text[:200]}"), True
         if resp.status_code != 200:
+            self._log_failure(payload, f"HTTP {resp.status_code}: {resp.text[:200]}")
             return PushResult(ok=False, error=f"push HTTP {resp.status_code}: {resp.text[:200]}"), False
         parsed = _parse_response(resp)
         if parsed is None:
+            self._log_failure(payload, f"response not JSON: {resp.text[:200]}")
             return PushResult(ok=False, error=f"push response not JSON: {resp.text[:200]}"), False
         code, message, result_value = parsed
         if code == "0":
             return PushResult(ok=True, message_id=str(result_value or "")), False
+        self._log_failure(payload, f"code={code}: {message or '执行失败'}")
         error = f"push code={code}: {message or '执行失败'}"
         return PushResult(ok=False, error=error), code in _RETRYABLE_CODES
 
