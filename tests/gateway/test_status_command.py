@@ -526,7 +526,6 @@ async def test_handle_message_persists_agent_token_counts(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_first_run_slack_no_sethome_nudge_after_fork6_disable(monkeypatch):
-async def test_first_run_slack_home_channel_onboarding_uses_parent_command(monkeypatch):
     import gateway.run as gateway_run
 
     session_entry = SessionEntry(
