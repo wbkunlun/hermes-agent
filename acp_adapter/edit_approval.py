@@ -278,6 +278,12 @@ def make_acp_edit_approval_requester(
        (Telegram buttons, wecom buttons, etc.). This was added in v0.17.0
        to share the MCP elicitation handler with ACP edit approval.
     4. Otherwise — fail closed (deny).
+
+    Upstream (v1.1.0): nothing in this release calls it. Editor processes started on
+    v0.21.6, v0.21.7, v0.22.0 or v0.22.2 outlive ``hermes update`` and import it from this
+    file on their first turn. When the import fails they bind no requester and run every
+    edit without asking. Keep it, name and parameters, while
+    ``hermes_agent/compat/required_names.py`` supports those releases.
     """
 
     def _requester(proposal: EditProposal) -> bool:
